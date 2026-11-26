@@ -1,0 +1,6 @@
+{
+  "name": "DAU — Trà Thủ Công & Sống Chậm",
+  "description": "DAU — Hương vị tự nhiên, trải nghiệm an yên. Cửa hàng trà thủ công, bánh ngọt nhà làm và không gian cá nhân hóa gu thưởng thức.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

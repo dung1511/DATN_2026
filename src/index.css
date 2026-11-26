@@ -1,0 +1,190 @@
+@import "tailwindcss";
+
+@theme {
+  /* Warm Ivory & Natural Botanical Palette */
+  --color-background: #faf6ee;
+  --color-surface: #faf6ee;
+  --color-surface-bright: #fffdf9;
+  --color-surface-dim: #ebe3d5;
+  --color-surface-container-lowest: #fffdf9;
+  --color-surface-container-low: #f4eee3;
+  --color-surface-container: #e8efe5;
+  --color-surface-container-high: #dde7da;
+  --color-surface-container-highest: #d2dfd0;
+  --color-surface-variant: #e6dfd3;
+
+  /* Botanical Moss + Warm Amber Accents */
+  --color-primary: #2c4c35;
+  --color-primary-container: #86a889;
+  --color-on-primary: #fffdf9;
+  --color-on-primary-container: #152b1b;
+  --color-primary-fixed: #d6e9d6;
+  --color-primary-fixed-dim: #b4d1b5;
+
+  --color-secondary: #5a4636;
+  --color-secondary-container: #e9dfd1;
+  --color-on-secondary: #fffdf9;
+  --color-on-secondary-container: #4a3829;
+
+  /* Warm Zen Pastel Sage & Light Beige */
+  --color-pastel-sage: #7FA882;
+  --color-pastel-sage-hover: #6c9670;
+  --color-zen-beige: #FBF9F5;
+
+  --color-amber: #c78b4e;
+  --color-amber-soft: #e6c69f;
+  --color-terracotta: #b5664c;
+  --color-espresso: #191310;
+  --color-forest-deep: #1b2f21;
+
+  --color-tertiary: #6d655b;
+  --color-tertiary-container: #a39a8e;
+  --color-on-tertiary: #fffdf9;
+  --color-on-tertiary-container: #2e2923;
+
+  --color-on-background: #1d1815;
+  --color-on-surface: #1d1815;
+  --color-on-surface-variant: #564f47;
+  --color-outline: #857c71;
+  --color-outline-variant: #d9d0c3;
+
+  --color-error: #b3261e;
+  --color-error-container: #f9dedc;
+  --color-on-error-container: #8c1d18;
+
+  --color-inverse-surface: #1d1612;
+  --color-inverse-on-surface: #f5efe6;
+  --color-inverse-primary: #d69b5c;
+
+  /* Typography Stack (Be Vietnam Pro + Expressive Serif/Script) */
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-display: "Playfair Display", "Be Vietnam Pro", Georgia, serif;
+  --font-editorial: "Cormorant Garamond", "Be Vietnam Pro", Georgia, serif;
+  --font-prose: "Be Vietnam Pro", "Lora", sans-serif;
+  --font-script: "Dancing Script", cursive;
+  --font-mono: "JetBrains Mono", monospace;
+  --font-label: "Be Vietnam Pro", system-ui, sans-serif;
+
+  --shadow-zen: 0 14px 36px rgba(29, 24, 21, 0.06);
+  --shadow-zen-lg: 0 24px 54px rgba(25, 19, 16, 0.14);
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--color-background);
+    color: var(--color-on-surface);
+    overflow-x: hidden;
+  }
+
+  h1, h2 {
+    text-wrap: balance;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.font-prose {
+  font-family: var(--font-prose);
+}
+
+.font-script {
+  font-family: var(--font-script);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.material-symbols-outlined {
+  font-variation-settings: "FILL" 0, "wght" 350, "GRAD" 0, "opsz" 24;
+  line-height: 1;
+}
+
+.material-symbols-outlined.fill-icon {
+  font-variation-settings: "FILL" 1, "wght" 400, "GRAD" 0, "opsz" 24;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes float-gentle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+.animate-float-gentle {
+  animation: float-gentle 6s ease-in-out infinite;
+}
+
+@keyframes toast-countdown {
+  from {
+    width: 100%;
+  }
+  to {
+    width: 0%;
+  }
+}
+
+.animate-toast-countdown {
+  animation: toast-countdown 5s linear forwards;
+}
+
+@keyframes slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slide-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-in-right {
+  animation: slide-in-right 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-slide-in-up {
+  animation: slide-in-up 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-gentle,
+  .animate-slide-in-right,
+  .animate-slide-in-up {
+    animation: none !important;
+  }
+}
