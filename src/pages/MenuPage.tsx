@@ -8,7 +8,12 @@ import {
   ProductCategory,
   UserProfile,
 } from '../types';
-import { INITIAL_USER_PROFILE, PRODUCTS, STORY_IMAGES } from '../data/dauData';
+import {
+  formatVnd,
+  INITIAL_USER_PROFILE,
+  PRODUCTS,
+  STORY_IMAGES,
+} from '../data/dauData';
 import { sortMenuProducts } from '../utils/crossSell';
 import {
   DEFAULT_ALGORITHM_SETTINGS,
@@ -103,14 +108,80 @@ export const MenuPage: React.FC<MenuPageProps> = ({
   const [tagFilter, setTagFilter] = useState<string>('Tất cả');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState<
-    'recommended' | 'featured' | 'price-asc' | 'price-desc' | 'rating'
+    'recommended' | 'featured' | 'newest' | 'bestseller' | 'price-asc' | 'price-desc' | 'rating'
   >('recommended');
   const [groupedView, setGroupedView] = useState<boolean>(false);
+  const [menuData, setMenuData] = useState<{
+    topRecommendations: Array<{
+      product: Product;
+      matchPercent: number;
+      dynamicTag: string;
+      reasonLine: string;
+    }>;
+    products: Array<{
+      product: Product;
+      matchPercent: number;
+      dynamicTag: string;
+      reasonLine: string;
+    }>;
+  } | null>(null);
 
   useEffect(() => {
     setCategory(initialCategory);
     setSubCategory('Tất cả');
   }, [initialCategory]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const fetchMenu = async () => {
+      const uid = user.isSignedIn ? user.id : '';
+      let sessId = sessionStorage.getItem('dau_session_id');
+      if (!sessId) {
+        sessId = `dau_sess_${Date.now()}`;
+        sessionStorage.setItem('dau_session_id', sessId);
+      }
+
+      const serverSortBy =
+        sortBy === 'recommended'
+          ? 'recommend'
+          : sortBy === 'featured'
+            ? 'bestseller'
+            : sortBy === 'bestseller'
+              ? 'bestseller'
+              : sortBy === 'newest'
+                ? 'newest'
+                : sortBy === 'price-asc'
+                  ? 'price_asc'
+                  : sortBy === 'price-desc'
+                    ? 'price_desc'
+                    : 'rating';
+      const params = new URLSearchParams({
+        userId: uid,
+        sessionId: sessId,
+        tags: user.tasteTags?.join(',') || '',
+        prefs: user.tastePreferences ? JSON.stringify(user.tastePreferences) : '',
+        category,
+        sortBy: serverSortBy,
+        limit: '50',
+        offset: '0',
+      });
+
+      try {
+        const response = await fetch(`/api/recommend/menu?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Không thể tải gợi ý thực đơn');
+        setMenuData(await response.json());
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) {
+          setMenuData(null);
+        }
+      }
+    };
+
+    void fetchMenu();
+    return () => controller.abort();
+  }, [user.isSignedIn, user.id, user.tasteTags, user.tastePreferences, category, sortBy]);
 
   const handleSetCategory = (nextCat: 'all' | ProductCategory) => {
     setCategory(nextCat);
@@ -196,6 +267,21 @@ export const MenuPage: React.FC<MenuPageProps> = ({
     });
 
     if (sortBy === 'recommended') {
+      if (menuData?.products) {
+        const serverOrder = new Map(
+          menuData.products.map((item, index) => [item.product.id, index])
+        );
+        return [...filtered].sort((a, b) => {
+          const indexA = serverOrder.get(a.id);
+          const indexB = serverOrder.get(b.id);
+          if (indexA !== undefined && indexB !== undefined) return indexA - indexB;
+          if (indexA !== undefined) return -1;
+          if (indexB !== undefined) return 1;
+          const scoreA = rankedResultsMap.get(a.id)?.hybridScore ?? 0;
+          const scoreB = rankedResultsMap.get(b.id)?.hybridScore ?? 0;
+          return scoreB - scoreA;
+        });
+      }
       return [...filtered].sort((a, b) => {
         const scoreA = rankedResultsMap.get(a.id)?.hybridScore ?? 0;
         const scoreB = rankedResultsMap.get(b.id)?.hybridScore ?? 0;
@@ -203,8 +289,20 @@ export const MenuPage: React.FC<MenuPageProps> = ({
       });
     }
 
+    if (sortBy === 'newest') {
+      return [...filtered].sort((a, b) =>
+        Number(b.isNewArrival === true) - Number(a.isNewArrival === true)
+      );
+    }
+
+    if (sortBy === 'bestseller') {
+      return [...filtered].sort((a, b) =>
+        Number(b.isBestSeller === true) - Number(a.isBestSeller === true)
+      );
+    }
+
     return sortMenuProducts(filtered, sortBy);
-  }, [activeProducts, category, subCategory, tagFilter, searchTerm, sortBy, rankedResultsMap]);
+  }, [activeProducts, category, subCategory, tagFilter, searchTerm, sortBy, rankedResultsMap, menuData]);
 
   const handleSelectWithTracking = (productId: string) => {
     const r = rankedResultsMap.get(productId);
@@ -298,6 +396,8 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                   e.target.value as
                     | 'recommended'
                     | 'featured'
+                    | 'newest'
+                    | 'bestseller'
                     | 'price-asc'
                     | 'price-desc'
                     | 'rating'
@@ -307,6 +407,8 @@ export const MenuPage: React.FC<MenuPageProps> = ({
             >
               <option value="recommended">Phù hợp gu của bạn (Ưu tiên hàng đầu)</option>
               <option value="featured">Bán chạy → Món mới lên kệ</option>
+              <option value="bestseller">Bán chạy nhất</option>
+              <option value="newest">Món mới nhất</option>
               <option value="rating">Đánh giá cao nhất</option>
               <option value="price-asc">Giá: Thấp đến Cao</option>
               <option value="price-desc">Giá: Cao đến Thấp</option>
@@ -314,6 +416,46 @@ export const MenuPage: React.FC<MenuPageProps> = ({
           </div>
         </div>
       </section>
+
+      {menuData?.topRecommendations && menuData.topRecommendations.length > 0 && (
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-espresso">
+              {user.isSignedIn ? `Hợp gu của ${user.name} nhất` : 'Đang được yêu thích nhất hôm nay'}
+            </h2>
+            <span className="text-xs text-on-surface-variant">
+              Dựa trên {user.isSignedIn ? 'gu của bạn' : 'xu hướng cộng đồng'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {menuData.topRecommendations.map((item) => (
+              <button
+                key={item.product.id}
+                type="button"
+                className="text-left bg-white rounded-2xl p-3 shadow-sm border border-outline-variant/40 hover:shadow-md transition cursor-pointer"
+                onClick={() => {
+                  onTrackInteraction?.(item.product.id, 'click', 'menu', true);
+                  onSelectProduct(item.product.id);
+                }}
+              >
+                <SafeImage
+                  src={item.product.image}
+                  alt={item.product.name}
+                  className="w-full aspect-square object-cover rounded-xl mb-2"
+                />
+                <div className="flex items-center gap-1 mb-1">
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#DCE8DD] text-[#23492F]">
+                    {item.dynamicTag} · {item.matchPercent}%
+                  </span>
+                </div>
+                <h3 className="font-semibold text-sm line-clamp-1 text-espresso">{item.product.name}</h3>
+                <p className="text-xs text-on-surface-variant line-clamp-1 mt-0.5">{item.reasonLine}</p>
+                <p className="text-sm font-bold text-espresso mt-1">{formatVnd(item.product.basePrice)}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Main Filter Toolbar + Product Grid */}
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-10">

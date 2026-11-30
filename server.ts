@@ -69,7 +69,7 @@ function invalidateRecommendationCache(actorId?: string) {
   }
   const prefix = `${actorId}|`;
   for (const key of recommendationCache.keys()) {
-    if (key.startsWith(prefix)) {
+    if (key.startsWith(prefix) || key.startsWith(`menu|${actorId}|`)) {
       recommendationCache.delete(key);
     }
   }
@@ -763,6 +763,129 @@ async function startServer() {
         reasonLine: item.reasonLine,
       })),
     });
+  });
+
+  // 6. GET /api/recommend/menu - Ranking and pagination for the menu page
+  app.get('/api/recommend/menu', (req, res) => {
+    const reqStart = performance.now();
+    const userId = String(req.query.userId || '').trim();
+    const sessionId = String(req.query.sessionId || '').trim();
+    const rawTags = String(req.query.tags || '').trim();
+    const parsedTags = rawTags
+      ? rawTags.split(',').map((tag) => tag.trim()).filter(Boolean)
+      : [];
+    const parsedPrefs = parsePrefsParam(req.query.prefs);
+
+    const category = String(req.query.category || 'all').trim();
+    const sortBy = String(req.query.sortBy || 'recommend').trim();
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+    const offset = Math.max(0, Number(req.query.offset) || 0);
+
+    const isMember = Boolean(userId && !userId.startsWith('dau_sess_'));
+    const actorId = isMember ? userId : sessionId || 'dau_sess_anonymous';
+    const matchedCustomer = isMember
+      ? store.users.find((customer) => customer.id === userId)
+      : undefined;
+    const resolvedTags = parsedTags.length > 0
+      ? parsedTags
+      : matchedCustomer?.tasteTags || [];
+    const resolvedPrefs = parsedPrefs || matchedCustomer?.tastePreferences;
+
+    const targetUser: UserProfile = {
+      ...INITIAL_USER_PROFILE,
+      id: actorId,
+      isSignedIn: isMember,
+      name: matchedCustomer?.name || INITIAL_USER_PROFILE.name,
+      tasteTags: resolvedTags,
+      tastePreferences: resolvedPrefs,
+    };
+
+    const cacheKey = `menu|${actorId}|${isMember}|${resolvedTags.join(',')}|${JSON.stringify(resolvedPrefs || {})}|${category}|${sortBy}|${limit}|${offset}`;
+    const cachedEntry = recommendationCache.get(cacheKey);
+    if (cachedEntry && cachedEntry.expiry > Date.now()) {
+      const responseTimeMs = Math.round((performance.now() - reqStart) * 100) / 100;
+      res.json({ ...cachedEntry.data, cached: true, responseTimeMs });
+      return;
+    }
+
+    let activeProducts = store.products.filter((product) => !product.isOutOfStock);
+    if (category !== 'all') {
+      activeProducts = activeProducts.filter((product) => product.category === category);
+    }
+
+    const userOrders = isMember
+      ? store.orders.filter((order) => order.userId === userId || order.userId === matchedCustomer?.id)
+      : [];
+    const ranked = rankProductsForUser(
+      activeProducts,
+      targetUser,
+      userOrders,
+      store.orders,
+      store.settings,
+      store.interactions
+    );
+
+    const sortedList = [...ranked];
+    if (sortBy === 'bestseller') {
+      sortedList.sort((a, b) => b.bestsellerScore - a.bestsellerScore);
+    } else if (sortBy === 'newest') {
+      sortedList.sort((a, b) =>
+        Number(b.product.isNewArrival === true) - Number(a.product.isNewArrival === true)
+      );
+    } else if (sortBy === 'price_asc') {
+      sortedList.sort((a, b) => a.product.basePrice - b.product.basePrice);
+    } else if (sortBy === 'price_desc') {
+      sortedList.sort((a, b) => b.product.basePrice - a.product.basePrice);
+    } else if (sortBy === 'featured') {
+      sortedList.sort((a, b) =>
+        Number(b.product.isBestSeller === true) - Number(a.product.isBestSeller === true)
+        || Number(b.product.isNewArrival === true) - Number(a.product.isNewArrival === true)
+      );
+    } else if (sortBy === 'rating') {
+      sortedList.sort((a, b) => b.product.rating - a.product.rating);
+    }
+
+    const total = sortedList.length;
+    const pagedProducts = sortedList.slice(offset, offset + limit).map((rankedItem) => ({
+      product: rankedItem.product,
+      matchPercent: rankedItem.matchPercent,
+      dynamicTag: rankedItem.dynamicTag ||
+        (rankedItem.matchPercent >= 68 ? 'Hợp gu bạn' : 'Khám phá mới'),
+      reasonLine: rankedItem.reasonLine,
+      hybridScore: Math.round(rankedItem.hybridScore * 1000) / 1000,
+      cosineScore: Math.round(rankedItem.cosineScore * 1000) / 1000,
+      collabScore: Math.round(rankedItem.collabScore * 1000) / 1000,
+    }));
+
+    const topRecommendations = sortedList.slice(0, 4).map((rankedItem) => ({
+      product: rankedItem.product,
+      matchPercent: rankedItem.matchPercent,
+      dynamicTag: rankedItem.dynamicTag || 'Hợp gu bạn',
+      reasonLine: rankedItem.reasonLine,
+    }));
+
+    const payload = {
+      actorId,
+      isMember,
+      category,
+      sortBy,
+      topRecommendations,
+      products: pagedProducts,
+      pagination: {
+        total,
+        limit,
+        offset,
+        hasMore: offset + limit < total,
+      },
+    };
+
+    recommendationCache.set(cacheKey, {
+      data: payload,
+      expiry: Date.now() + CACHE_TTL_MS,
+    });
+
+    const responseTimeMs = Math.round((performance.now() - reqStart) * 100) / 100;
+    res.json({ ...payload, cached: false, responseTimeMs });
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -194,6 +194,12 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
   await ensureColumn(dbPool, 'orders', 'shipping_fee', '`shipping_fee` INT DEFAULT 0 AFTER `subtotal`');
   await ensureColumn(dbPool, 'orders', 'discount', '`discount` INT DEFAULT 0 AFTER `shipping_fee`');
   await ensureColumn(dbPool, 'orders', 'order_date_label', '`order_date_label` VARCHAR(50) DEFAULT NULL AFTER `discount`');
+  await ensureColumn(
+    dbPool,
+    'order_items',
+    'price',
+    '`price` INT NOT NULL DEFAULT 0 AFTER `quantity`'
+  );
 }
 
 function getCategoryLabel(cat: ProductCategory): string {
@@ -294,7 +300,20 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
   );
   if (Number(ordCnt?.cnt || 0) === 0) {
     for (const ord of seed.orders) {
-      await insertOrderMysqlInternal(dbPool, ord);
+      let seededOrder = ord;
+      if (ord.userId) {
+        const [userRows] = await dbPool.execute<RowDataPacket[]>(
+          'SELECT `id` FROM `users` WHERE `id` = ?',
+          [ord.userId]
+        );
+        if (userRows.length === 0) {
+          console.warn(
+            `[MySQL] Seed order ${ord.id} references missing user ${ord.userId}; saving it without a user link.`
+          );
+          seededOrder = { ...ord, userId: undefined };
+        }
+      }
+      await insertOrderMysqlInternal(dbPool, seededOrder);
     }
   }
 
