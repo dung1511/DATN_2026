@@ -4,6 +4,7 @@ import {
   CustomerSegmentType,
   FlavorProfile,
   InteractionEvent,
+  InteractionSource,
   ManagedCustomerRecord,
   Order,
   OrderStatus,
@@ -21,12 +22,14 @@ import {
 } from '../data/adminConfig';
 import { formatVnd, INITIAL_USER_PROFILE, PRODUCTS as DEFAULT_PRODUCTS } from '../data/dauData';
 import {
+  AnalyticsWindowPeriod,
   classifyCustomerSegment,
   computeRecommendationAnalytics,
   DEFAULT_ALGORITHM_SETTINGS,
   FLAVOR_PROFILES,
   getProductAttributes,
   rankProductsForUser,
+  UserSegmentAnalyticsFilter,
 } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 
@@ -114,6 +117,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [customEnd, setCustomEnd] = useState<string>(() => getTodayIso());
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
   const [productRankBy, setProductRankBy] = useState<ProductRankBy>('revenue');
+  const [recPeriod, setRecPeriod] = useState<AnalyticsWindowPeriod>('all');
+  const [recModuleFilter, setRecModuleFilter] = useState<'all' | InteractionSource>('all');
+  const [recSegmentFilter, setRecSegmentFilter] = useState<UserSegmentAnalyticsFilter>('all');
 
   // Algorithm Draft State
   const [algoDraft, setAlgoDraft] = useState<AlgorithmSettings>(algorithmSettings);
@@ -217,8 +223,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   );
 
   const recAnalytics = useMemo(
-    () => computeRecommendationAnalytics(interactions, products),
-    [interactions, products]
+    () =>
+      computeRecommendationAnalytics(interactions, products, {
+        period: recPeriod,
+        module: recModuleFilter,
+        segment: recSegmentFilter,
+        orders: allOrders,
+        customers,
+      }),
+    [interactions, products, recPeriod, recModuleFilter, recSegmentFilter, allOrders, customers]
   );
 
   // Danh sách khách hàng tổng hợp (kết hợp khách đã quản lý + khách phát sinh từ đơn hàng mới)
@@ -293,24 +306,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     const targetCus = mergedCustomers.find(
       (c) => normalizePhoneDigits(c.record.phone) === normalizePhoneDigits(simCustomerPhone)
     );
+    const resolvedId = targetCus?.record.id || 'cus-sim';
     const simUser: UserProfile = {
       ...INITIAL_USER_PROFILE,
+      id: resolvedId,
       isSignedIn: true,
       name: targetCus?.record.name || 'Khách mẫu',
       phone: targetCus?.record.phone || simCustomerPhone,
       tasteTags: targetCus?.record.tasteTags || ['#ÍtĐường', '#TràTráiCây'],
+      tastePreferences: targetCus?.record.tastePreferences,
     };
     const cusOrders = allOrders.filter(
-      (o) => normalizePhoneDigits(o.recipientPhone) === normalizePhoneDigits(simUser.phone)
+      (o) =>
+        (o.userId && o.userId === resolvedId) ||
+        normalizePhoneDigits(o.recipientPhone) === normalizePhoneDigits(simUser.phone)
     );
     return rankProductsForUser(
       products.filter((p) => !p.isOutOfStock),
       simUser,
       cusOrders,
       allOrders,
-      algoDraft
+      algoDraft,
+      interactions
     ).slice(0, 5);
-  }, [mergedCustomers, simCustomerPhone, allOrders, products, algoDraft]);
+  }, [mergedCustomers, simCustomerPhone, allOrders, products, algoDraft, interactions]);
 
   const inspectedCustomerOrders = useMemo(() => {
     if (!inspectingCustomerPhone) return [];
@@ -430,6 +449,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/(^-|-$)/g, '');
 
+    const numericSourness = (attributes.flavorProfile === 'Trái cây' ? 4 : 2) as 1 | 2 | 3 | 4 | 5;
+    const numericCreaminess = (
+      attributes.flavorProfile === 'Sữa hạt' || attributes.flavorProfile === 'Bánh ngọt'
+        ? 4
+        : 2
+    ) as 1 | 2 | 3 | 4 | 5;
+    const derivedMilkType =
+      attributes.flavorProfile === 'Sữa hạt'
+        ? ('plant' as const)
+        : prodForm.subCategory.toLowerCase().includes('latte') ||
+          prodForm.subCategory.toLowerCase().includes('sữa')
+        ? ('dairy' as const)
+        : ('none' as const);
+    const derivedFlavorTags = Array.from(
+      new Set([prodForm.subCategory, attributes.flavorProfile])
+    );
+
     if (editingProduct) {
       const updated: Product = {
         ...editingProduct,
@@ -456,6 +492,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             ? 'high'
             : 'medium'
           : 'none',
+        caffeineScore: attributes.strength,
+        sweetnessLevel: attributes.sweetness,
+        sournessLevel: numericSourness,
+        creaminessLevel: numericCreaminess,
+        milkType: derivedMilkType,
+        flavorTags: derivedFlavorTags,
         attributes,
       };
       onUpdateProduct(updated);
@@ -502,6 +544,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             ? 'high'
             : 'medium'
           : 'none',
+        caffeineScore: attributes.strength,
+        sweetnessLevel: attributes.sweetness,
+        sournessLevel: numericSourness,
+        creaminessLevel: numericCreaminess,
+        milkType: derivedMilkType,
+        flavorTags: derivedFlavorTags,
         attributes,
         isBestSeller: prodForm.isBestSeller,
         isNewArrival: prodForm.isNewArrival,
@@ -1054,6 +1102,83 @@ export const AdminPage: React.FC<AdminPageProps> = ({
            * ================================================================= */}
           {activeTab === 'recommend_analytics' && (
             <div className="space-y-6">
+              {/* Bộ lọc Thời gian, Tệp khách & Module cho Thống kê Gợi ý */}
+              <div className="bg-white border border-[#E4DDD0] rounded-2xl p-4 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-on-surface-variant mr-1">
+                    Khoảng thời gian:
+                  </span>
+                  {(
+                    [
+                      { id: '7d', label: '7 ngày qua' },
+                      { id: '30d', label: '30 ngày qua' },
+                      { id: 'all', label: 'Toàn thời gian' },
+                    ] as { id: AnalyticsWindowPeriod; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setRecPeriod(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        recPeriod === opt.id
+                          ? 'bg-[#2C4C35] text-white'
+                          : 'bg-[#F4EEE3] text-espresso hover:bg-[#EAE1D2]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="rec-segment-filter"
+                      className="text-xs font-medium text-on-surface-variant whitespace-nowrap"
+                    >
+                      Tệp khách hàng:
+                    </label>
+                    <select
+                      id="rec-segment-filter"
+                      value={recSegmentFilter}
+                      onChange={(e) =>
+                        setRecSegmentFilter(e.target.value as UserSegmentAnalyticsFilter)
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-[#F7F4EE] border border-[#DFD7C8] text-xs font-semibold text-espresso focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">Tất cả tệp khách</option>
+                      <option value="guest">Khách vãng lai (Guest)</option>
+                      <option value="new_user">User mới (≤ 1 đơn)</option>
+                      <option value="returning_user">User cũ / Trung thành (≥ 2 đơn)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="rec-module-filter"
+                      className="text-xs font-medium text-on-surface-variant whitespace-nowrap"
+                    >
+                      Module:
+                    </label>
+                    <select
+                      id="rec-module-filter"
+                      value={recModuleFilter}
+                      onChange={(e) =>
+                        setRecModuleFilter(e.target.value as 'all' | InteractionSource)
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-[#F7F4EE] border border-[#DFD7C8] text-xs font-semibold text-espresso focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">Tất cả module</option>
+                      <option value="home_recommend">Trang chủ (Gợi ý theo Gu)</option>
+                      <option value="detail">Trang chi tiết (Món tương tự)</option>
+                      <option value="side_cart">Side-cart (Cross-sell)</option>
+                      <option value="menu">Thực đơn (Xếp hạng thông minh)</option>
+                      <option value="for_you">Dành riêng cho bạn</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               {/* 4 KPI Summary Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 space-y-2">
@@ -1184,7 +1309,104 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </div>
               </div>
 
-              {/* 2 Bảng xếp hạng: Top 5 gợi ý nhiều nhất & Top 5 gợi ý nhưng ít mua */}
+              {/* Biểu đồ CTR & Conversion Rate theo từng Module gợi ý */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {/* Chart 1: CTR theo Module */}
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#EFE9DD] pb-3">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-espresso">
+                        Biểu đồ CTR theo từng Module gợi ý
+                      </h3>
+                      <p className="text-xs text-on-surface-variant mt-0.5">
+                        Tỷ lệ nhấp chuột (click / view) tại từng vị trí hiển thị
+                      </p>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold text-[#2C4C35] bg-[#E8EFE5] px-2.5 py-1 rounded-md">
+                      TB {recAnalytics.ctrPct}%
+                    </span>
+                  </div>
+
+                  <div className="space-y-3.5">
+                    {recAnalytics.moduleStats.map((mod) => {
+                      const maxCtr = Math.max(
+                        1,
+                        ...recAnalytics.moduleStats.map((m) => m.ctrPct)
+                      );
+                      const barPct = Math.round((mod.ctrPct / maxCtr) * 100);
+                      return (
+                        <div key={mod.source} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs gap-2">
+                            <span className="font-semibold text-espresso truncate">
+                              {mod.label}
+                            </span>
+                            <span className="font-mono-num text-on-surface-variant shrink-0">
+                              {mod.clicks}/{mod.views} ·{' '}
+                              <strong className="text-[#2C4C35]">{mod.ctrPct}%</strong>
+                            </span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-[#F4EEE3] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#7FA882] transition-all duration-500"
+                              style={{ width: `${Math.max(mod.ctrPct > 0 ? 6 : 0, barPct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Chart 2: Conversion Rate theo Module */}
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#EFE9DD] pb-3">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-espresso">
+                        Biểu đồ Conversion Rate theo Module
+                      </h3>
+                      <p className="text-xs text-on-surface-variant mt-0.5">
+                        Tỷ lệ chuyển đổi đơn mua (purchase / click) &amp; thêm giỏ hàng
+                      </p>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold text-[#16A34A] bg-[#f1fbf5] px-2.5 py-1 rounded-md">
+                      TB {recAnalytics.conversionPct}%
+                    </span>
+                  </div>
+
+                  <div className="space-y-3.5">
+                    {recAnalytics.moduleStats.map((mod) => {
+                      const maxConv = Math.max(
+                        1,
+                        ...recAnalytics.moduleStats.map((m) => m.conversionPct)
+                      );
+                      const barPct = Math.round((mod.conversionPct / maxConv) * 100);
+                      return (
+                        <div key={mod.source} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-xs gap-2">
+                            <span className="font-semibold text-espresso truncate">
+                              {mod.label}
+                            </span>
+                            <span className="font-mono-num text-on-surface-variant shrink-0">
+                              {mod.purchases} mua · {mod.adds} giỏ ·{' '}
+                              <strong className="text-[#16A34A]">{mod.conversionPct}%</strong>
+                            </span>
+                          </div>
+                          <div className="h-2.5 rounded-full bg-[#F4EEE3] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#2C4C35] transition-all duration-500"
+                              style={{
+                                width: `${Math.max(mod.conversionPct > 0 ? 6 : 0, barPct)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bảng xếp hạng: Top 5 gợi ý nhiều nhất & Top 5 chuyển đổi cao nhất */}
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
                 {/* Bảng 1: Top 5 món được gợi ý nhiều nhất */}
                 <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
@@ -1248,79 +1470,145 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </div>
                 </div>
 
-                {/* Bảng 2: Top 5 món được gợi ý nhưng ít người mua */}
+                {/* Bảng 2: Top 5 sản phẩm có tỷ lệ chuyển đổi cao nhất */}
                 <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
-                  <div className="px-5 py-4 border-b border-[#EFE9DD] flex items-center justify-between gap-2">
-                    <div>
-                      <h3 className="font-display text-base font-bold text-espresso">
-                        Top 5 món được gợi ý nhưng ít người mua
-                      </h3>
-                      <p className="text-xs text-on-surface-variant">
-                        Giúp Admin kiểm tra tag thuộc tính sai lệch hoặc điều chỉnh trọng số
-                      </p>
-                    </div>
+                  <div className="px-5 py-4 border-b border-[#EFE9DD]">
+                    <h3 className="font-display text-base font-bold text-espresso">
+                      Top 5 sản phẩm có tỷ lệ chuyển đổi cao nhất
+                    </h3>
+                    <p className="text-xs text-on-surface-variant">
+                      Xếp hạng theo Conversion Rate (lượt mua / click) từ gợi ý đạt hiệu quả cao nhất
+                    </p>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                          <th className="py-2.5 px-4">#</th>
                           <th className="py-2.5 px-4">Sản phẩm</th>
-                          <th className="py-2.5 px-4 text-right">Hiển thị</th>
+                          <th className="py-2.5 px-4 text-right whitespace-nowrap">Lượt gợi ý</th>
                           <th className="py-2.5 px-4 text-right">Click</th>
-                          <th className="py-2.5 px-4 text-right">Conv</th>
-                          <th className="py-2.5 px-4 text-right">Xử lý</th>
+                          <th className="py-2.5 px-4 text-right">Mua</th>
+                          <th className="py-2.5 px-4 text-right whitespace-nowrap">Conv Rate</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0EAE0] text-sm">
-                        {recAnalytics.top5RecommendedLowPurchase.map((row) => {
-                          const prodObj = products.find((p) => p.id === row.productId);
-                          return (
-                            <tr key={row.productId} className="hover:bg-[#FAF7F2]/80">
-                              <td className="py-3 px-4">
-                                <div className="flex items-center gap-2.5 min-w-[160px]">
-                                  <div className="w-8 h-8 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
-                                    <SafeImage
-                                      src={row.image}
-                                      alt={row.name}
-                                      className="w-full h-full object-cover"
-                                    />
-                                  </div>
-                                  <div className="min-w-0">
-                                    <p className="font-semibold text-espresso truncate text-xs">
-                                      {row.name}
-                                    </p>
-                                    <p className="text-[11px] text-[#B45309]">
-                                      {row.recommendedPurchases} lượt mua · {row.flavorProfile}
-                                    </p>
-                                  </div>
+                        {recAnalytics.top5HighestConversion.map((row, idx) => (
+                          <tr key={row.productId} className="hover:bg-[#FAF7F2]/80">
+                            <td className="py-3 px-4 font-mono-num text-xs font-bold text-on-surface-variant tabular-nums">
+                              {idx + 1}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5 min-w-[150px]">
+                                <div className="w-8 h-8 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
+                                  <SafeImage
+                                    src={row.image}
+                                    alt={row.name}
+                                    className="w-full h-full object-cover"
+                                  />
                                 </div>
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono-num text-xs text-espresso">
-                                {row.recommendedViews}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono-num text-xs text-on-surface-variant">
-                                {row.recommendedClicks}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-error">
-                                {row.conversionPct}%
-                              </td>
-                              <td className="py-3 px-4 text-right whitespace-nowrap">
-                                {prodObj && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditProductModal(prodObj)}
-                                    className="px-2.5 py-1 rounded-lg border border-[#DFD7C8] text-[11px] font-semibold text-espresso hover:bg-[#F4EEE3] cursor-pointer"
-                                  >
-                                    Sửa tag
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-espresso truncate text-xs">
+                                    {row.name}
+                                  </p>
+                                  <p className="text-[11px] text-on-surface-variant">
+                                    CTR {row.ctrPct}% · {row.flavorProfile}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs text-on-surface-variant tabular-nums">
+                              {row.recommendedViews}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs text-espresso tabular-nums">
+                              {row.recommendedClicks}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold text-espresso tabular-nums">
+                              {row.recommendedPurchases}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-[#16A34A] tabular-nums">
+                              {row.conversionPct}%
+                            </td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
+                </div>
+              </div>
+
+              {/* Bảng 3: Top 5 món được gợi ý nhưng ít người mua */}
+              <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#EFE9DD] flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-espresso">
+                      Top 5 món được gợi ý nhưng ít người mua
+                    </h3>
+                    <p className="text-xs text-on-surface-variant">
+                      Giúp Admin kiểm tra tag thuộc tính sai lệch hoặc điều chỉnh trọng số
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                        <th className="py-2.5 px-4">Sản phẩm</th>
+                        <th className="py-2.5 px-4 text-right">Hiển thị</th>
+                        <th className="py-2.5 px-4 text-right">Click</th>
+                        <th className="py-2.5 px-4 text-right">Conv</th>
+                        <th className="py-2.5 px-4 text-right">Xử lý</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EAE0] text-sm">
+                      {recAnalytics.top5RecommendedLowPurchase.map((row) => {
+                        const prodObj = products.find((p) => p.id === row.productId);
+                        return (
+                          <tr key={row.productId} className="hover:bg-[#FAF7F2]/80">
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5 min-w-[160px]">
+                                <div className="w-8 h-8 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
+                                  <SafeImage
+                                    src={row.image}
+                                    alt={row.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-espresso truncate text-xs">
+                                    {row.name}
+                                  </p>
+                                  <p className="text-[11px] text-[#B45309]">
+                                    {row.recommendedPurchases} lượt mua · {row.flavorProfile}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs text-espresso">
+                              {row.recommendedViews}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs text-on-surface-variant">
+                              {row.recommendedClicks}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-error">
+                              {row.conversionPct}%
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {prodObj && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditProductModal(prodObj)}
+                                  className="px-2.5 py-1 rounded-lg border border-[#DFD7C8] text-[11px] font-semibold text-espresso hover:bg-[#F4EEE3] cursor-pointer"
+                                >
+                                  Sửa tag
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 

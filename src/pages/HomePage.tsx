@@ -10,15 +10,48 @@ import {
   UserProfile,
 } from '../types';
 import { formatVnd, HERO_VISUAL_URL, PRODUCTS, STORY_IMAGES } from '../data/dauData';
-import {
-  DEFAULT_ALGORITHM_SETTINGS,
-  rankProductsForUser,
-} from '../utils/recommendationEngine';
+import { DEFAULT_ALGORITHM_SETTINGS } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
+
+interface GuestDiverseApiItem {
+  product: Product;
+  groupTag: string;
+  tagline: string;
+  reasonLine?: string;
+}
+
+interface MemberFavoriteApiItem {
+  product: Product;
+  count: number;
+  latestOrderId: string;
+  optionsSummary: string;
+}
+
+interface MemberTasteApiItem {
+  product: Product;
+  score: number;
+  dynamicTag: string;
+  reason: string;
+}
+
+interface HomeRecommendPayload {
+  bestSellers: Product[];
+  newArrivals: Product[];
+  guestDiverseFlavors: GuestDiverseApiItem[];
+  memberFavorites: MemberFavoriteApiItem[];
+  memberTasteRecommendations: MemberTasteApiItem[];
+  pagination?: {
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  };
+}
 
 interface HomePageProps {
   products?: Product[];
   user: UserProfile;
+  guestSessionId?: string;
   orders: Order[];
   allOrders?: Order[];
   algorithmSettings?: AlgorithmSettings;
@@ -49,47 +82,10 @@ interface HomePageProps {
 const TEA_BAR_BG_URL =
   'https://lh3.googleusercontent.com/aida-public/AB6AXuBm2NM1V7kX8UhwSPaxbQYG4wiSVbfi3OfNxSG7aZZJbExNpIrN62bhE7KZYuviCMk0fW1WDIHo6grBp2V_NBZ67csZfcX6yHu067wFnvYoQB8OUPlAXP89_yQB3LgUDeoUdrpWcX41jfKSS3dndDlQw2HOPPlDqKWmS1sxMofoT2eFOwbwyyF2tBZOSnbV7sgsN7G54XGfjGZsYlvm4x21y1xvc4UsuxFbXZpM-pE';
 
-function getTasteReason(product: Product, userTags: string[]): string {
-  const tagsJoined = userTags.join(' ').toLowerCase();
-  const pTags = product.tags.map((t) => t.toLowerCase());
-
-  if (
-    tagsJoined.includes('tràtráicây') &&
-    (product.subCategories?.includes('Trà trái cây') || pTags.some((t) => t.includes('trái cây')))
-  ) {
-    return 'Hợp gu Trà trái cây của bạn';
-  }
-  if (
-    tagsJoined.includes('khôngcaffeine') &&
-    product.caffeineLevel === 'none'
-  ) {
-    return 'Hợp gu Không Caffeine êm dịu';
-  }
-  if (
-    tagsJoined.includes('khôngsữabò') &&
-    pTags.some((t) => t.includes('thuần chay') || t.includes('không sữa bò'))
-  ) {
-    return 'Thuần chay · Không sữa bò chuẩn gu';
-  }
-  if (
-    tagsJoined.includes('ítđường') &&
-    pTags.some((t) => t.includes('ít ngọt') || t.includes('ít đường'))
-  ) {
-    return 'Hợp gu Ít ngọt thanh nhẹ của bạn';
-  }
-  if (
-    tagsJoined.includes('thảomộc') &&
-    pTags.some((t) => t.includes('thảo mộc'))
-  ) {
-    return 'Hợp gu Thảo mộc thư giãn của bạn';
-  }
-  if (product.aiReason) return product.aiReason;
-  return 'Hương vị mới đồng điệu với khẩu vị của bạn';
-}
-
 export const HomePage: React.FC<HomePageProps> = ({
   products,
   user,
+  guestSessionId,
   orders,
   allOrders = [],
   algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
@@ -110,13 +106,100 @@ export const HomePage: React.FC<HomePageProps> = ({
   const shortName = user.name.split(' ').slice(-2).join(' ');
   const homeModules = algorithmSettings.homeModules;
 
+  const [homeData, setHomeData] = useState<HomeRecommendPayload | null>(null);
+  const [loadingRecommend, setLoadingRecommend] = useState<boolean>(true);
+  const [loadingMoreTaste, setLoadingMoreTaste] = useState<boolean>(false);
+
+  const prefsJson = useMemo(
+    () => (user.tastePreferences ? JSON.stringify(user.tastePreferences) : ''),
+    [user.tastePreferences]
+  );
+
+  const buildRecommendQuery = (offsetVal = 0, limitVal = 4) => {
+    const params = new URLSearchParams();
+    if (user.isSignedIn) {
+      params.set('userId', user.id);
+    } else {
+      params.set('sessionId', guestSessionId || 'dau_sess_default');
+    }
+    if (user.tasteTags.length > 0) {
+      params.set('tags', user.tasteTags.join(','));
+    }
+    if (prefsJson) {
+      params.set('prefs', prefsJson);
+    }
+    params.set('limit', String(limitVal));
+    params.set('offset', String(offsetVal));
+    return params.toString();
+  };
+
   useEffect(() => {
-    const uid = user.isSignedIn ? user.phone : 'guest';
-    const tagsParam = encodeURIComponent(user.tasteTags.join(','));
-    fetch(`/api/recommend/home?userId=${encodeURIComponent(uid)}&tags=${tagsParam}`).catch(
-      () => undefined
-    );
-  }, [user.isSignedIn, user.phone, user.tasteTags, algorithmSettings]);
+    let cancelled = false;
+    setLoadingRecommend(true);
+
+    fetch(`/api/recommend/home?${buildRecommendQuery(0, 4)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setHomeData({
+          bestSellers: Array.isArray(data.bestSellers) ? data.bestSellers : [],
+          newArrivals: Array.isArray(data.newArrivals) ? data.newArrivals : [],
+          guestDiverseFlavors: Array.isArray(data.guestDiverseFlavors)
+            ? data.guestDiverseFlavors
+            : [],
+          memberFavorites: Array.isArray(data.memberFavorites) ? data.memberFavorites : [],
+          memberTasteRecommendations: Array.isArray(data.memberTasteRecommendations)
+            ? data.memberTasteRecommendations
+            : [],
+          pagination: data.pagination,
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setLoadingRecommend(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    user.isSignedIn,
+    user.id,
+    guestSessionId,
+    user.tasteTags,
+    prefsJson,
+    orders.length,
+    allOrders.length,
+    algorithmSettings,
+    products,
+  ]);
+
+  const handleLoadMoreTaste = () => {
+    if (!homeData?.pagination?.hasMore || loadingMoreTaste) return;
+    const nextOffset = homeData.memberTasteRecommendations.length;
+    setLoadingMoreTaste(true);
+    fetch(`/api/recommend/home?${buildRecommendQuery(nextOffset, 4)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.memberTasteRecommendations)) return;
+        setHomeData((prev) => {
+          if (!prev) return prev;
+          const existingIds = new Set(
+            prev.memberTasteRecommendations.map((item) => item.product.id)
+          );
+          const fresh = (data.memberTasteRecommendations as MemberTasteApiItem[]).filter(
+            (item) => !existingIds.has(item.product.id)
+          );
+          return {
+            ...prev,
+            memberTasteRecommendations: [...prev.memberTasteRecommendations, ...fresh],
+            pagination: data.pagination,
+          };
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => setLoadingMoreTaste(false));
+  };
 
   const sectionIndicators = useMemo(
     () =>
@@ -170,127 +253,35 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  // === GUEST DATA ===
+  // === GUEST & MEMBER DATA FROM BACKEND API ===
   const guestBestSellers = useMemo(() => {
-    const list = activeProducts.filter((p) => p.isBestSeller);
-    return list.slice(0, 4);
-  }, [activeProducts]);
+    if (homeData?.bestSellers && homeData.bestSellers.length > 0) {
+      return homeData.bestSellers.slice(0, 4);
+    }
+    return activeProducts.filter((p) => p.isBestSeller).slice(0, 4);
+  }, [homeData, activeProducts]);
 
   const guestNewArrivals = useMemo(() => {
-    const list = activeProducts.filter((p) => p.isNewArrival);
-    return list.slice(0, 4);
-  }, [activeProducts]);
-
-  const guestDiverseFlavors = useMemo(() => {
-    const picks = [
-      {
-        id: 'tra-vai-hoa-hong',
-        groupTag: 'Trà trái cây',
-        tagline: 'Vải thiều tươi & nụ hồng thanh mát',
-      },
-      {
-        id: 'tra-sua-oolong-tran-chau',
-        groupTag: 'Trà sữa · Sữa hạt',
-        tagline: 'Oolong rang đậm & trân châu thốt nốt',
-      },
-      {
-        id: 'tra-gao-lut-cuc-mat-ong',
-        groupTag: 'Trà thảo mộc',
-        tagline: 'Ấm dịu, 0% Caffeine, mật ong rừng',
-      },
-      {
-        id: 'banh-quy-bo-vani',
-        groupTag: 'Bánh ngọt',
-        tagline: 'Bơ Pháp nướng giòn, ít ngọt tinh tế',
-      },
-    ];
-    return picks
-      .map((entry) => ({
-        ...entry,
-        product: activeProducts.find((p) => p.id === entry.id)!,
-      }))
-      .filter((entry) => Boolean(entry.product));
-  }, [activeProducts]);
-
-  // === MEMBER DATA (Dynamic from Orders + Taste Profile) ===
-  const purchasedMap = useMemo(() => {
-    const map = new Map<
-      string,
-      { count: number; latestOrderId: string; optionsSummary: string }
-    >();
-    orders
-      .filter((o) => o.status !== 'cancelled')
-      .forEach((order) => {
-        order.items.forEach((item) => {
-          const prev = map.get(item.productId);
-          if (prev) {
-            prev.count += item.quantity;
-          } else {
-            map.set(item.productId, {
-              count: item.quantity,
-              latestOrderId: order.id,
-              optionsSummary: item.optionsSummary,
-            });
-          }
-        });
-      });
-    return map;
-  }, [orders]);
-
-  const memberFavoriteItems = useMemo(() => {
-    const orderedEntries = Array.from(purchasedMap.entries())
-      .map(([productId, stats]) => {
-        const product = activeProducts.find((p) => p.id === productId);
-        return product ? { product, ...stats } : null;
-      })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x))
-      .sort((a, b) => b.count - a.count);
-
-    const picked = orderedEntries.slice(0, 3);
-
-    // If newly registered member has fewer than 3 ordered items, pad cleanly with signature favorites
-    if (picked.length < 3) {
-      const existingIds = new Set(picked.map((x) => x.product.id));
-      const fallbacks = activeProducts.filter(
-        (p) => p.isFavoriteCandidate && !existingIds.has(p.id)
-      ).slice(0, 3 - picked.length);
-      fallbacks.forEach((p) => {
-        picked.push({
-          product: p,
-          count: 0,
-          latestOrderId: '',
-          optionsSummary: p.isDrinkCustomizable ? 'Size M · 70% Đá · 50% Đường' : 'Phần tiêu chuẩn',
-        });
-      });
+    if (homeData?.newArrivals && homeData.newArrivals.length > 0) {
+      return homeData.newArrivals.slice(0, 4);
     }
+    return activeProducts.filter((p) => p.isNewArrival).slice(0, 4);
+  }, [homeData, activeProducts]);
 
-    return picked;
-  }, [activeProducts, purchasedMap]);
+  const guestDiverseFlavors = useMemo(
+    () => homeData?.guestDiverseFlavors || [],
+    [homeData]
+  );
 
-  const memberTasteRecommendations = useMemo(() => {
-    const purchasedIds = new Set(purchasedMap.keys());
-    const ranked = rankProductsForUser(
-      activeProducts,
-      user,
-      orders,
-      allOrders.length > 0 ? allOrders : orders,
-      algorithmSettings
-    );
+  const memberFavoriteItems = useMemo(
+    () => homeData?.memberFavorites || [],
+    [homeData]
+  );
 
-    return ranked
-      .filter(
-        (r) =>
-          !purchasedIds.has(r.product.id) &&
-          (r.product.category === 'drinks' || r.product.category === 'pastries')
-      )
-      .slice(0, 4)
-      .map((r) => ({
-        product: r.product,
-        score: r.matchPercent,
-        dynamicTag: r.dynamicTag || 'Hợp gu bạn',
-        reason: getTasteReason(r.product, user.tasteTags) || r.reasonLine,
-      }));
-  }, [activeProducts, purchasedMap, user, orders, allOrders, algorithmSettings]);
+  const memberTasteRecommendations = useMemo(
+    () => homeData?.memberTasteRecommendations || [],
+    [homeData]
+  );
 
   const memberPerfectCombo = useMemo(() => {
     const topDrink =
@@ -717,48 +708,69 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                {guestDiverseFlavors.map(({ product, groupTag, tagline }) => (
-                  <article
-                    key={product.id}
-                    onClick={() => onSelectProduct(product.id)}
-                    className="group bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex flex-col justify-between cursor-pointer"
-                  >
-                    <div>
-                      <div className="relative aspect-[4/3] rounded-2xl overflow-hidden bg-surface-container-low mb-4">
-                        <SafeImage
-                          src={product.image}
-                          alt={product.name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                      </div>
-                      <span className="text-xs font-bold text-primary uppercase tracking-wider">
-                        {groupTag}
-                      </span>
-                      <h3 className="font-display text-lg font-bold text-espresso mt-1 group-hover:text-primary transition-colors">
-                        {product.name}
-                      </h3>
-                      <p className="text-xs text-on-surface-variant mt-1.5 leading-relaxed">
-                        {tagline}
-                      </p>
-                    </div>
-
-                    <div className="pt-4 mt-4 border-t border-outline-variant/35 flex items-center justify-between">
-                      <span className="font-mono-num text-base font-bold text-espresso">
-                        {formatVnd(product.basePrice)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onQuickAdd(product);
-                        }}
-                        className="px-3.5 py-1.5 rounded-full border border-pastel-sage text-primary hover:bg-pastel-sage hover:text-[#132216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                {loadingRecommend && guestDiverseFlavors.length === 0
+                  ? Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 space-y-3 animate-pulse"
                       >
-                        Thêm vào giỏ
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                        <div className="aspect-[4/3] rounded-2xl bg-surface-container-low" />
+                        <div className="h-3 w-20 rounded bg-surface-container-low" />
+                        <div className="h-5 w-3/4 rounded bg-surface-container-low" />
+                        <div className="h-3 w-full rounded bg-surface-container-low" />
+                      </div>
+                    ))
+                  : guestDiverseFlavors.map(({ product, groupTag, tagline, reasonLine }) => (
+                      <article
+                        key={product.id}
+                        onClick={() => {
+                          onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                          onSelectProduct(product.id);
+                        }}
+                        className="group bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex flex-col justify-between cursor-pointer"
+                      >
+                        <div>
+                          <div className="relative aspect-[4/3] rounded-2xl overflow-hidden bg-surface-container-low mb-4">
+                            <SafeImage
+                              src={product.image}
+                              alt={product.name}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            />
+                          </div>
+                          <span className="text-xs font-bold text-primary uppercase tracking-wider">
+                            {groupTag}
+                          </span>
+                          <h3 className="font-display text-lg font-bold text-espresso mt-1 group-hover:text-primary transition-colors">
+                            {product.name}
+                          </h3>
+                          <p className="text-xs text-on-surface-variant mt-1.5 leading-relaxed line-clamp-2">
+                            {tagline}
+                          </p>
+                          {reasonLine && (
+                            <p className="mt-2.5 pt-2 border-t border-outline-variant/35 text-[11px] font-medium text-primary leading-snug line-clamp-2">
+                              {reasonLine}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="pt-4 mt-4 border-t border-outline-variant/35 flex items-center justify-between">
+                          <span className="font-mono-num text-base font-bold text-espresso">
+                            {formatVnd(product.basePrice)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                              onQuickAdd(product);
+                            }}
+                            className="px-3.5 py-1.5 rounded-full border border-pastel-sage text-primary hover:bg-pastel-sage hover:text-[#132216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Thêm vào giỏ
+                          </button>
+                        </div>
+                      </article>
+                    ))}
               </div>
 
               {/* CTA Kêu gọi Đăng nhập / Đăng ký */}
@@ -924,58 +936,85 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                {memberTasteRecommendations.map(({ product, score, dynamicTag, reason }) => (
-                  <article
-                    key={product.id}
-                    onClick={() => {
-                      onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
-                      onSelectProduct(product.id);
-                    }}
-                    className="group bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex flex-col justify-between cursor-pointer"
-                  >
-                    <div>
-                      <div className="relative aspect-square rounded-2xl overflow-hidden bg-surface-container-low mb-4">
-                        <SafeImage
-                          src={product.image}
-                          alt={product.name}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                        />
-                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#2C4C35]/90 text-white text-[11px] font-semibold font-mono-num">
-                          {dynamicTag} · {score}%
-                        </span>
-                      </div>
-
-                      <p className="text-xs font-semibold text-terracotta mb-1">
-                        {reason}
-                      </p>
-                      <h3 className="font-display text-lg font-bold text-espresso group-hover:text-primary transition-colors line-clamp-2">
-                        {product.name}
-                      </h3>
-                      <p className="text-xs text-on-surface-variant line-clamp-2 mt-1.5 leading-relaxed">
-                        {product.shortDesc}
-                      </p>
-                    </div>
-
-                    <div className="pt-4 mt-4 border-t border-outline-variant/35 flex items-center justify-between gap-2">
-                      <span className="font-mono-num text-base font-bold text-espresso">
-                        {formatVnd(product.basePrice)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
-                          onQuickAdd(product);
-                        }}
-                        className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                {loadingRecommend && memberTasteRecommendations.length === 0
+                  ? Array.from({ length: 4 }).map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 space-y-3 animate-pulse"
                       >
-                        <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
-                        <span>Thêm vào giỏ</span>
-                      </button>
-                    </div>
-                  </article>
-                ))}
+                        <div className="aspect-square rounded-2xl bg-surface-container-low" />
+                        <div className="h-3 w-24 rounded bg-surface-container-low" />
+                        <div className="h-5 w-3/4 rounded bg-surface-container-low" />
+                        <div className="h-3 w-full rounded bg-surface-container-low" />
+                      </div>
+                    ))
+                  : memberTasteRecommendations.map(({ product, score, dynamicTag, reason }) => (
+                      <article
+                        key={product.id}
+                        onClick={() => {
+                          onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                          onSelectProduct(product.id);
+                        }}
+                        className="group bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex flex-col justify-between cursor-pointer"
+                      >
+                        <div>
+                          <div className="relative aspect-square rounded-2xl overflow-hidden bg-surface-container-low mb-4">
+                            <SafeImage
+                              src={product.image}
+                              alt={product.name}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            />
+                            <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#2C4C35]/90 text-white text-[11px] font-semibold font-mono-num">
+                              {dynamicTag} · {score}%
+                            </span>
+                          </div>
+
+                          <p className="text-xs font-semibold text-terracotta mb-1">
+                            {reason}
+                          </p>
+                          <h3 className="font-display text-lg font-bold text-espresso group-hover:text-primary transition-colors line-clamp-2">
+                            {product.name}
+                          </h3>
+                          <p className="text-xs text-on-surface-variant line-clamp-2 mt-1.5 leading-relaxed">
+                            {product.shortDesc}
+                          </p>
+                        </div>
+
+                        <div className="pt-4 mt-4 border-t border-outline-variant/35 flex items-center justify-between gap-2">
+                          <span className="font-mono-num text-base font-bold text-espresso">
+                            {formatVnd(product.basePrice)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                              onQuickAdd(product);
+                            }}
+                            className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          >
+                            <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
+                            <span>Thêm vào giỏ</span>
+                          </button>
+                        </div>
+                      </article>
+                    ))}
               </div>
+
+              {homeData?.pagination?.hasMore && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreTaste}
+                    disabled={loadingMoreTaste}
+                    className="px-6 py-2.5 rounded-full border border-espresso/25 bg-white hover:border-pastel-sage text-espresso text-xs font-bold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {loadingMoreTaste
+                      ? 'Đang tải thêm gợi ý...'
+                      : `Xem thêm món hợp gu (${homeData.memberTasteRecommendations.length}/${homeData.pagination.total})`}
+                  </button>
+                </div>
+              )}
             </div>
           </section>
           )}

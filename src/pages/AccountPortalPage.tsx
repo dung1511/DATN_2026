@@ -375,6 +375,37 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
               <div className="bg-surface-container-lowest rounded-[2rem] p-6 sm:p-7 shadow-zen border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-3.5">
                   <div className="w-11 h-11 rounded-2xl bg-surface-container text-primary flex items-center justify-center shrink-0">
+                    <span className="material-symbols-outlined text-[22px]">spa</span>
+                  </div>
+                  <div>
+                    <h3 className="font-display font-bold text-lg text-espresso">
+                      Hồ sơ Gu của tôi
+                    </h3>
+                    <p className="font-prose text-xs text-on-surface-variant mt-0.5">
+                      {user.tastePreferences
+                        ? `Độ đậm ${user.tastePreferences.caffeineStrength}/5 · Độ ngọt ${user.tastePreferences.sweetness}/5 · Độ chua ${user.tastePreferences.sourness}/5 · ${
+                            user.tastePreferences.milkType === 'plant'
+                              ? 'Sữa hạt'
+                              : user.tastePreferences.milkType === 'dairy'
+                              ? 'Sữa tươi'
+                              : 'Không sữa'
+                          }`
+                        : 'Chưa thiết lập thanh trượt vị giác — tùy chỉnh để gợi ý chuẩn gu hơn.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('for-you')}
+                  className="px-5 py-2.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer self-start sm:self-center"
+                >
+                  Tùy chỉnh Gu của tôi
+                </button>
+              </div>
+
+              <div className="bg-surface-container-lowest rounded-[2rem] p-6 sm:p-7 shadow-zen border border-outline-variant/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3.5">
+                  <div className="w-11 h-11 rounded-2xl bg-surface-container text-primary flex items-center justify-center shrink-0">
                     <span className="material-symbols-outlined text-[22px]">lock</span>
                   </div>
                   <div>

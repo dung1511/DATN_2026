@@ -59,6 +59,15 @@ export interface ProductAttributes {
   hasCaffeine: boolean; // Caffeine: Có / Không
 }
 
+export type MilkPreference = 'none' | 'dairy' | 'plant';
+
+export interface TastePreferences {
+  caffeineStrength: 1 | 2 | 3 | 4 | 5; // Độ đậm (Caffeine)
+  sweetness: 1 | 2 | 3 | 4 | 5; // Độ ngọt
+  sourness: 1 | 2 | 3 | 4 | 5; // Độ chua thanh
+  milkType: MilkPreference; // Không sữa | Sữa tươi | Sữa hạt
+}
+
 export interface Product {
   id: string;
   slug: string;
@@ -82,6 +91,13 @@ export interface Product {
   subCategory?: string;
   subCategories?: string[];
   caffeineLevel?: 'none' | 'low' | 'medium' | 'high';
+  // Explicit numeric attributes for Content-based Cosine Similarity
+  caffeineScore?: 1 | 2 | 3 | 4 | 5;
+  sweetnessLevel?: 1 | 2 | 3 | 4 | 5;
+  sournessLevel?: 1 | 2 | 3 | 4 | 5;
+  creaminessLevel?: 1 | 2 | 3 | 4 | 5;
+  milkType?: MilkPreference;
+  flavorTags?: string[];
   attributes?: ProductAttributes;
   contextProfiles?: {
     times: ('morning' | 'noon' | 'afternoon' | 'evening')[];
@@ -131,6 +147,7 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
+  userId?: string;
   date: string;
   status: OrderStatus;
   statusLabel: string;
@@ -160,6 +177,7 @@ export interface Address {
 }
 
 export interface UserProfile {
+  id: string;
   name: string;
   phone: string;
   email: string;
@@ -171,6 +189,8 @@ export interface UserProfile {
   nextTierPoints: number;
   tasteMatchPercent: number;
   tasteTags: string[];
+  tastePreferences?: TastePreferences;
+  onboardingCompleted?: boolean;
   isSignedIn: boolean;
   role?: 'customer' | 'admin';
 }
@@ -188,6 +208,7 @@ export interface ManagedCustomerRecord {
   joinedDate: string;
   favoriteDrink: string;
   tasteTags?: string[];
+  tastePreferences?: TastePreferences;
   segmentOverride?: CustomerSegmentType;
 }
 
@@ -223,4 +244,16 @@ export interface InteractionEvent {
   is_recommended: boolean;
   timestamp: string;
 }
+
+export interface ModuleRecommendationStat {
+  source: InteractionSource;
+  label: string;
+  views: number;
+  clicks: number;
+  adds: number;
+  purchases: number;
+  ctrPct: number;
+  conversionPct: number;
+}
+
 

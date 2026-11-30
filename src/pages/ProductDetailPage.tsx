@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   AlgorithmSettings,
   InteractionAction,
@@ -9,10 +9,7 @@ import {
   ScreenRoute,
 } from '../types';
 import { formatVnd, PRODUCTS } from '../data/dauData';
-import {
-  DEFAULT_ALGORITHM_SETTINGS,
-  getSimilarProductsByAlgorithm,
-} from '../utils/recommendationEngine';
+import { DEFAULT_ALGORITHM_SETTINGS, DynamicCardTag } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
 
@@ -79,6 +76,17 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState('');
 
+  const [similarResults, setSimilarResults] = useState<
+    {
+      product: Product;
+      matchPercent: number;
+      dynamicTag?: DynamicCardTag;
+      reasonLine?: string;
+    }[]
+  >([]);
+
+  const mainProductRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     const newGallery = product.gallery && product.gallery.length > 0 ? product.gallery : [product.image];
     setActiveImage(newGallery[0]);
@@ -87,11 +95,136 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setSelectedSugar('50% đường');
     setQuantity(1);
     setZoomOpen(false);
-    onTrackInteraction?.(product.id, 'view', 'detail', false);
-    fetch(`/api/recommend/similar/${encodeURIComponent(product.id)}?limit=3`).catch(
-      () => undefined
-    );
   }, [product.id]);
+
+  // Chỉ ghi nhận action 'view' khi khách thực sự nhìn thấy món trên màn hình & tab đang active đủ 3 giây
+  // Phối hợp đa tab qua localStorage để tránh Tab A + Tab B cùng mở 1 món bị đếm 2 lần view
+  useEffect(() => {
+    const dedupKey = `dau_view_dedup_${product.id}`;
+    const DEDUP_WINDOW_MS = 60_000;
+    let accumulatedMs = 0;
+    let activeStartMs: number | null = null;
+    let timeoutId: number | null = null;
+    let hasTracked = false;
+    let inViewport = false;
+    let tabVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
+
+    const wasRecentlyTrackedAcrossTabs = (): boolean => {
+      try {
+        const prev = Number(localStorage.getItem(dedupKey) || '0');
+        return Number.isFinite(prev) && prev > 0 && Date.now() - prev < DEDUP_WINDOW_MS;
+      } catch {
+        return false;
+      }
+    };
+
+    if (wasRecentlyTrackedAcrossTabs()) {
+      hasTracked = true;
+    }
+
+    const clearPending = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const syncTimer = () => {
+      if (hasTracked) return;
+      const shouldRun = inViewport && tabVisible;
+
+      if (shouldRun && activeStartMs === null) {
+        activeStartMs = Date.now();
+        const remaining = Math.max(0, 3000 - accumulatedMs);
+        clearPending();
+        timeoutId = window.setTimeout(() => {
+          if (!hasTracked && !wasRecentlyTrackedAcrossTabs()) {
+            hasTracked = true;
+            try {
+              localStorage.setItem(dedupKey, String(Date.now()));
+            } catch {
+              // ignore storage errors
+            }
+            onTrackInteraction?.(product.id, 'view', 'detail', false);
+          } else {
+            hasTracked = true;
+          }
+        }, remaining);
+      } else if (!shouldRun && activeStartMs !== null) {
+        accumulatedMs += Date.now() - activeStartMs;
+        activeStartMs = null;
+        clearPending();
+      }
+    };
+
+    const handleVisibility = () => {
+      tabVisible = document.visibilityState === 'visible';
+      syncTimer();
+    };
+
+    const handleCrossTabStorage = (e: StorageEvent) => {
+      if (e.key === dedupKey && e.newValue) {
+        hasTracked = true;
+        clearPending();
+      }
+    };
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined' && mainProductRef.current) {
+      observer = new IntersectionObserver(
+        (entries) => {
+          inViewport = entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.3);
+          syncTimer();
+        },
+        { threshold: [0, 0.3, 0.6] }
+      );
+      observer.observe(mainProductRef.current);
+    } else {
+      inViewport = true;
+      syncTimer();
+    }
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('storage', handleCrossTabStorage);
+
+    return () => {
+      clearPending();
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('storage', handleCrossTabStorage);
+    };
+  }, [product.id, onTrackInteraction]);
+
+  // Gọi Backend GET /api/recommend/similar/:productId
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`/api/recommend/similar/${encodeURIComponent(product.id)}?limit=3`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.similar)) return;
+        const mapped = data.similar
+          .filter((item: { product?: Product }) => Boolean(item?.product))
+          .map(
+            (item: {
+              product: Product;
+              matchPercent: number;
+              dynamicTag?: DynamicCardTag;
+              reasonLine?: string;
+            }) => ({
+              product: item.product,
+              matchPercent: Number(item.matchPercent) || 85,
+              dynamicTag: item.dynamicTag ?? null,
+              reasonLine: item.reasonLine,
+            })
+          );
+        setSimilarResults(mapped);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [product.id, allOrders.length, algorithmSettings]);
 
   const isWishlisted = wishlistIds.includes(product.id);
   const activeSizeObj = product.sizes ? product.sizes[selectedSizeIdx] || product.sizes[0] : null;
@@ -101,18 +234,6 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     .map((id) => catalog.find((p) => p.id === id))
     .filter((p): p is Product => Boolean(p))
     .slice(0, 3);
-
-  const similarResults = useMemo(
-    () =>
-      getSimilarProductsByAlgorithm(
-        product,
-        catalog.filter((p) => !p.isOutOfStock),
-        allOrders,
-        algorithmSettings,
-        3
-      ),
-    [product, catalog, allOrders, algorithmSettings]
-  );
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,7 +269,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
       </nav>
 
       {/* Main Product Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+      <div ref={mainProductRef} className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
         {/* Left: Gallery + Commitments */}
         <div className="lg:col-span-6 space-y-5">
           <div className="relative rounded-[2.25rem] overflow-hidden bg-surface-container-low shadow-zen border border-outline-variant/40 aspect-square group">

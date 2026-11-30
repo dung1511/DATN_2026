@@ -4,7 +4,10 @@ import {
   FlavorProfile,
   InteractionAction,
   InteractionEvent,
+  InteractionSource,
   ManagedCustomerRecord,
+  MilkPreference,
+  ModuleRecommendationStat,
   Order,
   Product,
   ProductAttributes,
@@ -46,8 +49,16 @@ const ALL_FLAVOR_INDEX: Record<FlavorProfile, number> = {
   'Trà cụ': 7,
 };
 
+const MILK_INDEX: Record<MilkPreference, number> = {
+  none: 0,
+  dairy: 1,
+  plant: 2,
+};
+
+const VECTOR_LEN = 16;
+
 /**
- * Chuẩn hóa & trích xuất vector thuộc tính sản phẩm (Product Attributes):
+ * Chuẩn hóa & trích xuất thuộc tính sản phẩm (Product Attributes):
  * [Độ đậm (1-5), Độ ngọt (1-5), Hương vị chính, Caffeine (Có/Không)]
  */
 export function getProductAttributes(product: Product): ProductAttributes {
@@ -59,6 +70,7 @@ export function getProductAttributes(product: Product): ProductAttributes {
     product.subCategory || '',
     ...(product.subCategories || []),
     ...(product.tags || []),
+    ...(product.flavorTags || []),
   ]
     .join(' ')
     .toLowerCase();
@@ -68,33 +80,53 @@ export function getProductAttributes(product: Product): ProductAttributes {
   if (product.category === 'pastries') flavorProfile = 'Bánh ngọt';
   else if (product.category === 'accessories') flavorProfile = 'Trà cụ';
   else if (groups.includes('cà phê') || nameLower.includes('cà phê')) flavorProfile = 'Cà phê';
-  else if (groups.includes('trà trái cây') || nameLower.includes('đào') || nameLower.includes('vải') || nameLower.includes('mận') || nameLower.includes('ổi') || nameLower.includes('dâu') || nameLower.includes('bưởi') || nameLower.includes('dưa')) flavorProfile = 'Trái cây';
-  else if (groups.includes('cacao & matcha') || nameLower.includes('matcha') || nameLower.includes('cacao')) flavorProfile = 'Cacao & Matcha';
+  else if (
+    groups.includes('trà trái cây') ||
+    nameLower.includes('đào') ||
+    nameLower.includes('vải') ||
+    nameLower.includes('mận') ||
+    nameLower.includes('ổi') ||
+    nameLower.includes('dâu') ||
+    nameLower.includes('bưởi') ||
+    nameLower.includes('dưa')
+  )
+    flavorProfile = 'Trái cây';
+  else if (
+    groups.includes('cacao & matcha') ||
+    nameLower.includes('matcha') ||
+    nameLower.includes('cacao')
+  )
+    flavorProfile = 'Cacao & Matcha';
   else if (groups.includes('sữa hạt') || nameLower.includes('sữa')) flavorProfile = 'Sữa hạt';
-  else if (groups.includes('thảo mộc') || nameLower.includes('cúc') || nameLower.includes('gạo lứt')) flavorProfile = 'Thảo mộc';
+  else if (groups.includes('thảo mộc') || nameLower.includes('cúc') || nameLower.includes('gạo lứt'))
+    flavorProfile = 'Thảo mộc';
 
-  let strength: 1 | 2 | 3 | 4 | 5 = 3;
-  const strengthSensory = product.sensoryNotes?.find((s) =>
-    s.label.toLowerCase().includes('đậm') || s.label.toLowerCase().includes('chát')
-  );
-  if (strengthSensory) {
-    strength = Math.min(5, Math.max(1, strengthSensory.level)) as 1 | 2 | 3 | 4 | 5;
-  } else if (flavorProfile === 'Cà phê') {
-    strength = 4;
-  } else if (flavorProfile === 'Thảo mộc' || flavorProfile === 'Sữa hạt') {
-    strength = 2;
+  let strength: 1 | 2 | 3 | 4 | 5 = product.caffeineScore ?? 3;
+  if (!product.caffeineScore) {
+    const strengthSensory = product.sensoryNotes?.find(
+      (s) => s.label.toLowerCase().includes('đậm') || s.label.toLowerCase().includes('chát')
+    );
+    if (strengthSensory) {
+      strength = Math.min(5, Math.max(1, strengthSensory.level)) as 1 | 2 | 3 | 4 | 5;
+    } else if (flavorProfile === 'Cà phê') {
+      strength = 4;
+    } else if (flavorProfile === 'Thảo mộc' || flavorProfile === 'Sữa hạt') {
+      strength = 2;
+    }
   }
 
-  let sweetness: 1 | 2 | 3 | 4 | 5 = 2;
-  const sweetSensory = product.sensoryNotes?.find((s) =>
-    s.label.toLowerCase().includes('ngọt') || s.label.toLowerCase().includes('béo')
-  );
-  if (sweetSensory) {
-    sweetness = Math.min(5, Math.max(1, sweetSensory.level)) as 1 | 2 | 3 | 4 | 5;
-  } else if (groups.includes('ít ngọt') || groups.includes('ít đường')) {
-    sweetness = 2;
-  } else if (flavorProfile === 'Bánh ngọt') {
-    sweetness = 3;
+  let sweetness: 1 | 2 | 3 | 4 | 5 = product.sweetnessLevel ?? 2;
+  if (!product.sweetnessLevel) {
+    const sweetSensory = product.sensoryNotes?.find(
+      (s) => s.label.toLowerCase().includes('ngọt') || s.label.toLowerCase().includes('béo')
+    );
+    if (sweetSensory) {
+      sweetness = Math.min(5, Math.max(1, sweetSensory.level)) as 1 | 2 | 3 | 4 | 5;
+    } else if (groups.includes('ít ngọt') || groups.includes('ít đường')) {
+      sweetness = 2;
+    } else if (flavorProfile === 'Bánh ngọt') {
+      sweetness = 3;
+    }
   }
 
   const hasCaffeine =
@@ -113,18 +145,45 @@ export function getProductAttributes(product: Product): ProductAttributes {
   };
 }
 
+function getProductSourness(product: Product, attr: ProductAttributes): number {
+  if (product.sournessLevel) return product.sournessLevel;
+  if (attr.flavorProfile === 'Trái cây') return 4;
+  if (attr.flavorProfile === 'Cà phê') return 2;
+  return 1;
+}
+
+function getProductMilkType(product: Product, attr: ProductAttributes): MilkPreference {
+  if (product.milkType) return product.milkType;
+  const hay = `${product.name} ${product.tags.join(' ')} ${product.ingredients || ''}`.toLowerCase();
+  if (hay.includes('yến mạch') || hay.includes('sữa hạt') || hay.includes('cốt dừa') || hay.includes('thuần chay')) {
+    return 'plant';
+  }
+  if (hay.includes('phô mai') || hay.includes('kem') || hay.includes('bơ') || hay.includes('sữa')) {
+    return 'dairy';
+  }
+  if (attr.flavorProfile === 'Sữa hạt') return 'plant';
+  return 'none';
+}
+
 /**
- * Vector hóa 1 sản phẩm thành mảng số 11 chiều:
- * [strengthNorm, sweetnessNorm, caffeineFlag, ...8 flavor one-hot]
+ * Vector hóa 1 sản phẩm thành mảng số 16 chiều:
+ * [0: strengthNorm, 1: sweetnessNorm, 2: sournessNorm, 3: caffeineFlag,
+ *  4..6: milkType one-hot (none|dairy|plant), 7..14: 8 flavor profiles, 15: creaminessNorm]
  */
 export function productToVector(product: Product): number[] {
   const attr = getProductAttributes(product);
-  const vec = new Array<number>(11).fill(0);
-  vec[0] = attr.strength / 5;
-  vec[1] = attr.sweetness / 5;
-  vec[2] = attr.hasCaffeine ? 1 : 0.15;
-  const fIdx = ALL_FLAVOR_INDEX[attr.flavorProfile];
-  vec[3 + fIdx] = 1.25;
+  const sourness = getProductSourness(product, attr);
+  const milk = getProductMilkType(product, attr);
+  const creaminess = product.creaminessLevel ?? (milk === 'none' ? 1 : 4);
+
+  const vec = new Array<number>(VECTOR_LEN).fill(0);
+  vec[0] = (product.caffeineScore ?? attr.strength) / 5;
+  vec[1] = (product.sweetnessLevel ?? attr.sweetness) / 5;
+  vec[2] = sourness / 5;
+  vec[3] = attr.hasCaffeine ? 0.95 : 0.1;
+  vec[4 + MILK_INDEX[milk]] = 0.75;
+  vec[7 + ALL_FLAVOR_INDEX[attr.flavorProfile]] = 1.2;
+  vec[15] = creaminess / 5;
   return vec;
 }
 
@@ -146,144 +205,283 @@ export function computeCosineSimilarity(vecA: number[], vecB: number[]): number 
   return Math.max(0, Math.min(1, dot / (Math.sqrt(magA) * Math.sqrt(magB))));
 }
 
+const ACTION_WEIGHTS: Record<InteractionAction, number> = {
+  view: 0.45,
+  click: 1.0,
+  add_to_cart: 1.8,
+  purchase: 2.5,
+};
+
 /**
- * Xây dựng Vector Gu của User từ `tasteTags` và lịch sử đơn hàng đã mua
+ * Xây dựng Vector Gu của User từ:
+ * 1) `tastePreferences` (thanh trượt 1-5: Độ đậm, Độ ngọt, Độ chua, Loại sữa)
+ * 2) `tasteTags` (#TràTráiCây, #ÍtĐường, #KhôngCaffeine...)
+ * 3) Lịch sử đơn hàng (`userOrders`) & hành vi tương tác (`userInteractions`)
  */
 export function buildUserTasteVector(
   user: UserProfile,
   userOrders: Order[],
-  allProducts: Product[]
+  allProducts: Product[],
+  userInteractions: InteractionEvent[] = []
 ): number[] {
-  const vec = new Array<number>(11).fill(0);
-  // Base baseline: Độ đậm vừa (3/5), độ ngọt nhẹ (2/5), caffeine trung bình (0.5)
-  vec[0] = 0.6;
-  vec[1] = 0.4;
-  vec[2] = 0.55;
+  const vec = new Array<number>(VECTOR_LEN).fill(0);
+  const prefs = user.tastePreferences;
 
-  const tagsJoined = user.tasteTags.join(' ').toLowerCase();
+  if (prefs) {
+    vec[0] = prefs.caffeineStrength / 5;
+    vec[1] = prefs.sweetness / 5;
+    vec[2] = prefs.sourness / 5;
+    vec[3] = prefs.caffeineStrength <= 1 ? 0.12 : Math.min(1, prefs.caffeineStrength / 4.5);
+    vec[4 + MILK_INDEX[prefs.milkType]] += 0.9;
+    vec[15] = prefs.milkType === 'none' ? 0.2 : 0.78;
+
+    // Gợi ý hương vị tự nhiên từ thanh trượt vị giác
+    if (prefs.sourness >= 3) {
+      vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.9;
+    }
+    if (prefs.caffeineStrength >= 4) {
+      vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 0.65;
+      vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.55;
+    }
+    if (prefs.caffeineStrength <= 2 && prefs.milkType === 'none') {
+      vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.75;
+    }
+    if (prefs.milkType === 'plant') {
+      vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.7;
+      vec[7 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 0.5;
+    }
+  } else {
+    vec[0] = 0.55;
+    vec[1] = 0.42;
+    vec[2] = 0.45;
+    vec[3] = 0.55;
+    vec[4] = 0.4;
+    vec[15] = 0.4;
+  }
+
+  const tagsJoined = (user.tasteTags || []).join(' ').toLowerCase();
 
   if (tagsJoined.includes('ítđường') || tagsJoined.includes('ítngọt')) {
-    vec[1] = 0.28; // thích ít ngọt (độ ngọt 1-2)
+    vec[1] = Math.min(vec[1], 0.32);
   }
   if (tagsJoined.includes('đậmvị')) {
-    vec[0] = 0.85;
+    vec[0] = Math.max(vec[0], 0.85);
   }
   if (tagsJoined.includes('khôngcaffeine')) {
-    vec[2] = 0.08;
-    vec[3 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.7;
-    vec[3 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.5;
+    vec[3] = 0.08;
+    vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.75;
+    vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.5;
   }
   if (tagsJoined.includes('tràtráicây')) {
-    vec[3 + ALL_FLAVOR_INDEX['Trái cây']] += 1.2;
+    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 1.15;
   }
   if (tagsJoined.includes('thảomộc')) {
-    vec[3 + ALL_FLAVOR_INDEX['Thảo mộc']] += 1.05;
+    vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 1.0;
   }
   if (tagsJoined.includes('khôngsữabò') || tagsJoined.includes('thuầnchay')) {
-    vec[3 + ALL_FLAVOR_INDEX['Sữa hạt']] += 1.0;
-    vec[3 + ALL_FLAVOR_INDEX['Trái cây']] += 0.4;
+    vec[6] += 0.85; // plant milk
+    vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.85;
+    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.35;
   }
   if (tagsJoined.includes('càphê')) {
-    vec[3 + ALL_FLAVOR_INDEX['Cà phê']] += 1.2;
-    vec[2] = 0.95;
+    vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 1.2;
+    vec[3] = 0.95;
   }
   if (tagsJoined.includes('matcha') || tagsJoined.includes('cacao')) {
-    vec[3 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 1.15;
+    vec[7 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 1.15;
+  }
+  if (tagsJoined.includes('oolong')) {
+    vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.9;
+  }
+  if (tagsJoined.includes('bánhngọt')) {
+    vec[7 + ALL_FLAVOR_INDEX['Bánh ngọt']] += 0.75;
   }
 
-  // Cộng hưởng từ lịch sử món user đã từng đặt (Implicit Feedback)
+  // Implicit Feedback từ cả Đơn hàng + Nhật ký tương tác (view, click, add_to_cart, purchase)
   const validOrders = userOrders.filter((o) => o.status !== 'cancelled');
-  if (validOrders.length > 0) {
-    let totalItems = 0;
-    const historyVec = new Array<number>(11).fill(0);
-    for (const ord of validOrders) {
-      for (const item of ord.items) {
-        const prod = allProducts.find((p) => p.id === item.productId);
-        if (!prod) continue;
-        const pVec = productToVector(prod);
-        for (let i = 0; i < 11; i++) {
-          historyVec[i] += pVec[i] * item.quantity;
-        }
-        totalItems += item.quantity;
+  let totalImplicitWeight = 0;
+  const historyVec = new Array<number>(VECTOR_LEN).fill(0);
+
+  for (const ord of validOrders) {
+    for (const item of ord.items) {
+      const prod = allProducts.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const pVec = productToVector(prod);
+      const w = item.quantity * 2.5;
+      for (let i = 0; i < VECTOR_LEN; i++) {
+        historyVec[i] += pVec[i] * w;
       }
+      totalImplicitWeight += w;
     }
-    if (totalItems > 0) {
-      for (let i = 0; i < 11; i++) {
-        // Trộn 60% profile chủ động + 40% lịch sử đơn hàng
-        vec[i] = vec[i] * 0.6 + (historyVec[i] / totalItems) * 0.4;
-      }
+  }
+
+  for (const ev of userInteractions) {
+    const prod = allProducts.find((p) => p.id === ev.product_id);
+    if (!prod) continue;
+    const pVec = productToVector(prod);
+    const w = ACTION_WEIGHTS[ev.action] ?? 0.5;
+    for (let i = 0; i < VECTOR_LEN; i++) {
+      historyVec[i] += pVec[i] * w;
+    }
+    totalImplicitWeight += w;
+  }
+
+  if (totalImplicitWeight > 0) {
+    for (let i = 0; i < VECTOR_LEN; i++) {
+      // Trộn 60% hồ sơ vị giác chủ động + 40% hành vi mua & tương tác thực tế
+      vec[i] = vec[i] * 0.6 + (historyVec[i] / totalImplicitWeight) * 0.4;
     }
   } else if (
+    !prefs &&
     !tagsJoined.includes('tràtráicây') &&
     !tagsJoined.includes('càphê') &&
     !tagsJoined.includes('thảomộc')
   ) {
-    // Khách mới chưa có lịch sử -> cân bằng trà trái cây & trà nguyên bản
-    vec[3 + ALL_FLAVOR_INDEX['Trái cây']] += 0.8;
-    vec[3 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.7;
-    vec[3 + ALL_FLAVOR_INDEX['Bánh ngọt']] += 0.5;
+    // Khách mới chưa có dữ liệu -> cân bằng đa dạng nhóm vị giác
+    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.8;
+    vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.7;
+    vec[7 + ALL_FLAVOR_INDEX['Bánh ngọt']] += 0.5;
   }
 
   return vec;
 }
 
 /**
- * Item-based Collaborative Filtering:
- * Tính ma trận đồng xuất hiện từ lịch sử tất cả đơn hàng ("Những người mua X cũng mua Y")
+ * Hybrid Collaborative Filtering trên cả Đơn hàng + Bảng `interactions`:
+ * 1) Item-Item Co-occurrence từ các đơn hàng có chứa món hạt giống
+ * 2) User-User Behavioral Similarity: tìm các user khác có cùng hành vi mua/click/thêm giỏ
+ *    để đề xuất những món họ đã mua hoặc tương tác cao.
  */
 export function computeCollaborativeScoreMap(
   seedProductIds: string[],
-  allOrders: Order[]
+  allOrders: Order[],
+  interactions: InteractionEvent[] = [],
+  activeUserId?: string
 ): Map<string, number> {
-  const coOccurrence = new Map<string, number>();
+  const scores = new Map<string, number>();
   const validOrders = allOrders.filter((o) => o.status !== 'cancelled');
   const seedSet = new Set(seedProductIds);
 
-  if (seedSet.size === 0 || validOrders.length === 0) {
-    return coOccurrence;
+  if (seedSet.size === 0) {
+    return scores;
   }
 
+  // 1. Item-Item Co-occurrence từ lịch sử đơn hàng
   for (const order of validOrders) {
     const orderProductIds = Array.from(new Set(order.items.map((it) => it.productId)));
     const overlapCount = orderProductIds.filter((id) => seedSet.has(id)).length;
     if (overlapCount === 0) continue;
 
     for (const pid of orderProductIds) {
-      coOccurrence.set(pid, (coOccurrence.get(pid) || 0) + overlapCount);
+      scores.set(pid, (scores.get(pid) || 0) + overlapCount * 1.4);
     }
   }
 
+  // 2. User-User Similarity từ cả Orders + Interactions (giới hạn cửa sổ 7 ngày gần nhất hoặc tối đa 1000 events)
+  const sevenDaysAgoMs = Date.now() - 7 * 24 * 3600 * 1000;
+  const boundedInteractions = interactions
+    .filter((ev) => {
+      const ts = Date.parse(ev.timestamp);
+      return Number.isNaN(ts) || ts >= sevenDaysAgoMs;
+    })
+    .sort((a, b) => b.timestamp.localeCompare(a.timestamp))
+    .slice(0, 1000);
+
+  const userVectorMap = new Map<string, Map<string, number>>();
+  const addUserSignal = (uid: string, pid: string, w: number) => {
+    if (!uid || uid === activeUserId) return;
+    let map = userVectorMap.get(uid);
+    if (!map) {
+      map = new Map<string, number>();
+      userVectorMap.set(uid, map);
+    }
+    map.set(pid, (map.get(pid) || 0) + w);
+  };
+
+  for (const ord of validOrders) {
+    const uid = ord.userId || ord.recipientPhone;
+    for (const it of ord.items) {
+      addUserSignal(uid, it.productId, 2.5 * it.quantity);
+    }
+  }
+
+  for (const ev of boundedInteractions) {
+    addUserSignal(ev.user_id, ev.product_id, ACTION_WEIGHTS[ev.action] ?? 0.5);
+  }
+
+  userVectorMap.forEach((otherSignals) => {
+    let overlapScore = 0;
+    otherSignals.forEach((weight, pid) => {
+      if (seedSet.has(pid)) {
+        overlapScore += weight;
+      }
+    });
+    if (overlapScore <= 0) return;
+
+    // Chuẩn hóa mức tương đồng giữa user hiện tại và user đồng gu
+    const similarityFactor = Math.min(2.5, overlapScore / Math.max(2, seedSet.size));
+    otherSignals.forEach((weight, pid) => {
+      scores.set(pid, (scores.get(pid) || 0) + weight * similarityFactor * 0.45);
+    });
+  });
+
   let maxScore = 0;
-  coOccurrence.forEach((v) => {
+  scores.forEach((v) => {
     if (v > maxScore) maxScore = v;
   });
 
   if (maxScore > 0) {
-    coOccurrence.forEach((v, k) => {
-      coOccurrence.set(k, v / maxScore);
+    scores.forEach((v, k) => {
+      scores.set(k, v / maxScore);
     });
   }
 
-  return coOccurrence;
+  return scores;
+}
+
+function parseOrderDateQuick(dateStr: string): Date | null {
+  const m = dateStr.match(/(\d{1,2}):(\d{2})\s*-\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) {
+    return new Date(Number(m[5]), Number(m[4]) - 1, Number(m[3]), Number(m[1]), Number(m[2]));
+  }
+  return null;
 }
 
 /**
- * Tính điểm phổ biến Bestseller từ dữ liệu đơn hàng + đánh giá
+ * Tính điểm phổ biến Bestseller ưu tiên lượt `purchase` & đơn hàng trong 7 ngày gần nhất
  */
 export function computeBestsellerScoreMap(
   products: Product[],
-  allOrders: Order[]
+  allOrders: Order[],
+  interactions: InteractionEvent[] = [],
+  referenceDate = new Date()
 ): Map<string, number> {
+  const sevenDaysAgoMs = referenceDate.getTime() - 7 * 24 * 3600 * 1000;
   const counts = new Map<string, number>();
+
   for (const p of products) {
-    counts.set(p.id, (p.isBestSeller ? 4 : 0) + Math.min(5, p.reviewCount / 40));
+    counts.set(p.id, (p.isBestSeller ? 3.5 : 0) + Math.min(4, p.reviewCount / 45));
   }
+
   for (const ord of allOrders) {
     if (ord.status === 'cancelled') continue;
+    const dt = parseOrderDateQuick(ord.date);
+    const isLast7Days = dt ? dt.getTime() >= sevenDaysAgoMs : false;
+    const recencyWeight = isLast7Days ? 2.4 : 1.0;
+
     for (const it of ord.items) {
-      counts.set(it.productId, (counts.get(it.productId) || 0) + it.quantity * 1.5);
+      counts.set(it.productId, (counts.get(it.productId) || 0) + it.quantity * recencyWeight);
     }
   }
+
+  for (const ev of interactions) {
+    if (ev.action !== 'purchase') continue;
+    const ts = Date.parse(ev.timestamp);
+    if (!Number.isNaN(ts) && ts >= sevenDaysAgoMs) {
+      counts.set(ev.product_id, (counts.get(ev.product_id) || 0) + 2.0);
+    }
+  }
+
   let maxVal = 1;
   counts.forEach((v) => {
     if (v > maxVal) maxVal = v;
@@ -308,17 +506,26 @@ export interface RankedProductResult {
 }
 
 /**
- * Xếp hạng toàn bộ sản phẩm theo công thức lai ghép do Admin cấu hình:
- * Score = wContent * CosineSimilarity + wCollab * Collaborative + wBest * Bestseller
+ * Xếp hạng sản phẩm theo công thức lai ghép do Admin cấu hình + Diversity Penalty:
+ * Score = wContent * CosineSimilarity + wCollab * Collaborative + wBest * Bestseller - DiversityPenalty
+ * Lưu ý: Exponential Diversity Penalty chỉ áp dụng cho danh sách gợi ý khám phá mới (không phạt các "Món quen" đã mua).
  */
 export function rankProductsForUser(
   products: Product[],
   user: UserProfile,
   userOrders: Order[],
   allOrders: Order[],
-  settings: AlgorithmSettings = DEFAULT_ALGORITHM_SETTINGS
+  settings: AlgorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
+  allInteractions: InteractionEvent[] = [],
+  options?: { excludeProductIdsForDiversity?: Set<string> }
 ): RankedProductResult[] {
-  const userVec = buildUserTasteVector(user, userOrders, products);
+  const actorId = user.id;
+  const excludeDiversity = options?.excludeProductIdsForDiversity;
+  const userInteractions = actorId
+    ? allInteractions.filter((ev) => ev.user_id === actorId)
+    : [];
+
+  const userVec = buildUserTasteVector(user, userOrders, products, userInteractions);
 
   const userPurchaseCountMap = new Map<string, number>();
   for (const ord of userOrders) {
@@ -331,12 +538,22 @@ export function rankProductsForUser(
     }
   }
 
-  const seedIds = Array.from(userPurchaseCountMap.keys());
+  // Hạt giống cho Collaborative Filtering gồm cả món đã mua + món đã click/thêm giỏ
+  const interactionSeedIds = userInteractions
+    .filter((ev) => ev.action === 'purchase' || ev.action === 'add_to_cart' || ev.action === 'click')
+    .map((ev) => ev.product_id);
+
+  const seedIds = Array.from(
+    new Set([...Array.from(userPurchaseCountMap.keys()), ...interactionSeedIds])
+  );
+
   const collabMap = computeCollaborativeScoreMap(
     seedIds.length > 0 ? seedIds : ['tra-dao-cam-sa', 'matcha-latte-yen-mach'],
-    allOrders
+    allOrders,
+    allInteractions,
+    actorId
   );
-  const bestsellerMap = computeBestsellerScoreMap(products, allOrders);
+  const bestsellerMap = computeBestsellerScoreMap(products, allOrders, allInteractions);
 
   const totalWeight = Math.max(
     1,
@@ -346,25 +563,41 @@ export function rankProductsForUser(
   const wCollab = settings.collabWeight / totalWeight;
   const wBest = settings.bestsellerWeight / totalWeight;
 
-  const wantsCaffeineFree = user.tasteTags.some((t) =>
-    t.toLowerCase().includes('khôngcaffeine')
-  );
+  const wantsCaffeineFree =
+    (user.tastePreferences && user.tastePreferences.caffeineStrength <= 1) ||
+    user.tasteTags.some((t) => t.toLowerCase().includes('khôngcaffeine'));
 
-  const results: RankedProductResult[] = products.map((product) => {
+  const preferredMilk = user.tastePreferences?.milkType;
+
+  const rawResults: RankedProductResult[] = products.map((product) => {
     const attr = getProductAttributes(product);
     const pVec = productToVector(product);
     let cosineScore = computeCosineSimilarity(userVec, pVec);
 
-    // Nếu user có gu Không Caffeine mà sản phẩm có caffeine -> giảm độ tương đồng Content-based rõ rệt
     if (wantsCaffeineFree && attr.hasCaffeine && product.category === 'drinks') {
       cosineScore = Math.max(0.18, cosineScore * 0.45);
     }
 
-    const collabScore = collabMap.get(product.id) || 0;
+    // Phạt nhẹ nếu người dùng chọn Không sữa / Sữa hạt nhưng món chứa sữa bò
+    if (preferredMilk === 'none' && getProductMilkType(product, attr) === 'dairy') {
+      cosineScore = Math.max(0.25, cosineScore * 0.72);
+    } else if (preferredMilk === 'plant' && getProductMilkType(product, attr) === 'dairy') {
+      cosineScore = Math.max(0.3, cosineScore * 0.8);
+    }
+
+    let collabScore = collabMap.get(product.id) || 0;
     const bestsellerScore = bestsellerMap.get(product.id) || 0;
 
-    const hybridScore =
+    if (wantsCaffeineFree && attr.hasCaffeine && product.category === 'drinks') {
+      collabScore *= 0.3;
+    }
+
+    let hybridScore =
       wContent * cosineScore + wCollab * collabScore + wBest * bestsellerScore;
+
+    if (wantsCaffeineFree && attr.hasCaffeine && product.category === 'drinks') {
+      hybridScore *= 0.25;
+    }
 
     const matchPercent = Math.min(99, Math.max(42, Math.round(cosineScore * 100)));
     const purchaseCountByUser = userPurchaseCountMap.get(product.id) || 0;
@@ -378,15 +611,15 @@ export function rankProductsForUser(
       dynamicTag = 'Món mới nên thử';
     }
 
-    let reasonLine = `${attr.flavorProfile} · Độ đậm ${attr.strength}/5 · Ngọt ${attr.sweetness}/5`;
+    let reasonLine = `Hương ${attr.flavorProfile} thanh dịu · Độ đậm ${attr.strength}/5`;
     if (dynamicTag === 'Món quen') {
-      reasonLine = `Bạn đã đặt ${purchaseCountByUser} phần · Độ tương đồng ${matchPercent}%`;
+      reasonLine = `Bạn đã đặt ${purchaseCountByUser} phần · Độ hợp ${matchPercent}%`;
     } else if (dynamicTag === 'Hợp gu bạn') {
-      reasonLine = `Hợp gu ${matchPercent}% · ${attr.flavorProfile} (${
-        attr.hasCaffeine ? 'Có Caffeine' : '0% Caffeine'
-      })`;
+      reasonLine = `Hợp gu ${attr.flavorProfile} của bạn (${matchPercent}%)${
+        !attr.hasCaffeine ? ' · Dịu nhẹ không caffeine' : ''
+      }`;
     } else if (dynamicTag === 'Món mới nên thử') {
-      reasonLine = `Món mới · Gợi ý mở rộng vị giác (${attr.flavorProfile})`;
+      reasonLine = `Món mới lên kệ · Gợi ý hương vị ${attr.flavorProfile}`;
     }
 
     return {
@@ -402,24 +635,335 @@ export function rankProductsForUser(
     };
   });
 
-  results.sort((a, b) => b.hybridScore - a.hybridScore || b.cosineScore - a.cosineScore);
-  return results;
+  // Sắp xếp thô kèm tie-breaker ổn định trước khi áp dụng Exponential Diversity Penalty
+  rawResults.sort(
+    (a, b) =>
+      b.hybridScore - a.hybridScore ||
+      b.cosineScore - a.cosineScore ||
+      a.product.id.localeCompare(b.product.id)
+  );
+
+  const selected: RankedProductResult[] = [];
+  const remaining = [...rawResults];
+  const categoryCount = new Map<string, number>();
+  const flavorCount = new Map<string, number>();
+
+  while (remaining.length > 0) {
+    let bestIdx = 0;
+    let bestAdjusted = -Infinity;
+
+    for (let i = 0; i < remaining.length; i++) {
+      const cand = remaining[i];
+      const isPurchasedFamiliar = Boolean(excludeDiversity?.has(cand.product.id));
+      let adjusted = cand.hybridScore;
+
+      if (!isPurchasedFamiliar) {
+        const attr = getProductAttributes(cand.product);
+        const catCnt = categoryCount.get(cand.product.category) || 0;
+        const flavCnt = flavorCount.get(attr.flavorProfile) || 0;
+
+        // Exponential Diversity Penalty chỉ áp dụng cho món gợi ý mới:
+        // Món 1 giữ nguyên 100%, món 2 cùng nhóm giảm 10% (0.9x), món 3+ giảm 30% (0.7x * 0.85^(k-2))
+        const catMultiplier =
+          catCnt === 0 ? 1.0 : catCnt === 1 ? 0.9 : 0.7 * Math.pow(0.85, catCnt - 2);
+        const flavMultiplier =
+          flavCnt === 0 ? 1.0 : flavCnt === 1 ? 0.94 : 0.75 * Math.pow(0.85, flavCnt - 2);
+        adjusted = cand.hybridScore * catMultiplier * flavMultiplier;
+      }
+
+      if (
+        adjusted > bestAdjusted ||
+        (adjusted === bestAdjusted &&
+          cand.product.id.localeCompare(remaining[bestIdx].product.id) < 0)
+      ) {
+        bestAdjusted = adjusted;
+        bestIdx = i;
+      }
+    }
+
+    const [chosen] = remaining.splice(bestIdx, 1);
+    if (!excludeDiversity?.has(chosen.product.id)) {
+      const chosenAttr = getProductAttributes(chosen.product);
+      categoryCount.set(chosen.product.category, (categoryCount.get(chosen.product.category) || 0) + 1);
+      flavorCount.set(chosenAttr.flavorProfile, (flavorCount.get(chosenAttr.flavorProfile) || 0) + 1);
+    }
+    selected.push(chosen);
+  }
+
+  return selected;
+}
+
+export type ColdStartTimeSlot = 'morning' | 'noon' | 'afternoon' | 'evening';
+
+export function detectColdStartTimeSlot(referenceDate = new Date()): ColdStartTimeSlot {
+  const h = referenceDate.getHours();
+  if (h >= 6 && h < 11) return 'morning';
+  if (h >= 11 && h < 14) return 'noon';
+  if (h >= 14 && h < 18) return 'afternoon';
+  return 'evening';
+}
+
+const TIME_SLOT_VI_LABEL: Record<ColdStartTimeSlot, string> = {
+  morning: 'Buổi sáng tỉnh táo',
+  noon: 'Buổi trưa thanh nhiệt',
+  afternoon: 'Buổi chiều thư giãn',
+  evening: 'Buổi tối dịu nhẹ',
+};
+
+/**
+ * Cold Start Fallback khi thành viên mới bấm "Bỏ qua":
+ * Kết hợp Best-seller + Món mới lên kệ + Món phổ biến theo Khung giờ trong ngày
+ */
+export function getColdStartFallbackRecommendations(
+  products: Product[],
+  allOrders: Order[],
+  interactions: InteractionEvent[] = [],
+  referenceDate = new Date(),
+  limit = 8
+): RankedProductResult[] {
+  const active = products.filter(
+    (p) => !p.isOutOfStock && (p.category === 'drinks' || p.category === 'pastries')
+  );
+  const slot = detectColdStartTimeSlot(referenceDate);
+  const bestsellerMap = computeBestsellerScoreMap(active, allOrders, interactions, referenceDate);
+
+  const scored = active.map((product) => {
+    const attr = getProductAttributes(product);
+    const bestScore = bestsellerMap.get(product.id) || 0;
+    const isTimeMatch = Boolean(product.contextProfiles?.times.includes(slot));
+
+    let timeBoost = isTimeMatch ? 0.28 : 0;
+    if (slot === 'morning' && (attr.flavorProfile === 'Cà phê' || attr.flavorProfile === 'Trà nguyên bản')) {
+      timeBoost += 0.16;
+    } else if ((slot === 'noon' || slot === 'afternoon') && attr.flavorProfile === 'Trái cây') {
+      timeBoost += 0.16;
+    } else if (slot === 'evening') {
+      if (!attr.hasCaffeine || product.category === 'pastries') {
+        timeBoost += 0.22;
+      } else if (product.caffeineLevel === 'high') {
+        timeBoost -= 0.25;
+      }
+    }
+
+    const newBonus = product.isNewArrival ? 0.22 : 0;
+    const bestBonus = product.isBestSeller ? 0.24 : 0;
+    const hybridScore = Math.max(0.2, bestScore * 0.5 + timeBoost + newBonus + bestBonus);
+    const matchPercent = Math.min(96, Math.max(68, Math.round(hybridScore * 88)));
+
+    let dynamicTag: DynamicCardTag = null;
+    if (product.isNewArrival) dynamicTag = 'Món mới nên thử';
+    else if (product.isBestSeller || isTimeMatch) dynamicTag = 'Hợp gu bạn';
+
+    const reasonParts: string[] = [];
+    if (isTimeMatch) reasonParts.push(`Phù hợp ${TIME_SLOT_VI_LABEL[slot].toLowerCase()}`);
+    if (product.isBestSeller) reasonParts.push('Best-seller DAU');
+    if (product.isNewArrival) reasonParts.push('Món mới lên kệ');
+    if (reasonParts.length === 0) reasonParts.push(`Hương vị ${attr.flavorProfile} được yêu thích`);
+    if (!attr.hasCaffeine) reasonParts.push('Êm nhẹ không caffeine');
+
+    return {
+      product,
+      cosineScore: Math.min(0.95, 0.65 + timeBoost),
+      collabScore: bestScore,
+      bestsellerScore: bestScore,
+      hybridScore,
+      matchPercent,
+      purchaseCountByUser: 0,
+      dynamicTag,
+      reasonLine: reasonParts.slice(0, 2).join(' · '),
+    };
+  });
+
+  scored.sort(
+    (a, b) =>
+      b.hybridScore - a.hybridScore || a.product.id.localeCompare(b.product.id)
+  );
+
+  // Áp dụng Exponential Diversity Penalty để không trùng lặp 1 dòng vị giác
+  const picked: RankedProductResult[] = [];
+  const pool = [...scored];
+  const flavCounts = new Map<string, number>();
+
+  while (pool.length > 0 && picked.length < limit) {
+    let bestIdx = 0;
+    let bestVal = -Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const f = getProductAttributes(pool[i].product).flavorProfile;
+      const cnt = flavCounts.get(f) || 0;
+      const mult = cnt === 0 ? 1 : cnt === 1 ? 0.9 : 0.7 * Math.pow(0.85, cnt - 2);
+      const val = pool[i].hybridScore * mult;
+      if (
+        val > bestVal ||
+        (val === bestVal && pool[i].product.id.localeCompare(pool[bestIdx].product.id) < 0)
+      ) {
+        bestVal = val;
+        bestIdx = i;
+      }
+    }
+    const [chosen] = pool.splice(bestIdx, 1);
+    const cf = getProductAttributes(chosen.product).flavorProfile;
+    flavCounts.set(cf, (flavCounts.get(cf) || 0) + 1);
+    picked.push(chosen);
+  }
+
+  return picked;
+}
+
+/**
+ * Gộp hành vi phiên Guest sang User thực & khử trùng lặp (Deduplication)
+ * trong cửa sổ 1 phút (<= 60.000ms) cho cùng (user_id, product_id, action), giữ lại timestamp mới nhất.
+ */
+export function mergeAndDeduplicateInteractions(
+  events: InteractionEvent[],
+  sessionId: string,
+  userId: string,
+  windowMs = 60_000
+): { merged: InteractionEvent[]; mergedCount: number; deduplicatedCount: number } {
+  let mergedCount = 0;
+  const remapped = events.map((ev) => {
+    if (ev.user_id === sessionId) {
+      mergedCount += 1;
+      return { ...ev, user_id: userId };
+    }
+    return ev;
+  });
+
+  // Sắp xếp mới nhất trước để luôn giữ lại bản ghi có timestamp muộn hơn
+  const sorted = [...remapped].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const kept: InteractionEvent[] = [];
+  const lastSeenByKey = new Map<string, number>();
+  let deduplicatedCount = 0;
+
+  for (const ev of sorted) {
+    const key = `${ev.user_id}::${ev.product_id}::${ev.action}`;
+    const ts = Date.parse(ev.timestamp);
+    const prevTs = lastSeenByKey.get(key);
+
+    if (!Number.isNaN(ts) && prevTs !== undefined && Math.abs(prevTs - ts) <= windowMs) {
+      deduplicatedCount += 1;
+      continue;
+    }
+
+    if (!Number.isNaN(ts)) {
+      lastSeenByKey.set(key, ts);
+    }
+    kept.push(ev);
+  }
+
+  return { merged: kept, mergedCount, deduplicatedCount };
+}
+
+export interface GuestDiverseItem {
+  product: Product;
+  groupTag: string;
+  tagline: string;
+  reasonLine: string;
+}
+
+/**
+ * Tạo danh sách "Khám phá đa dạng hương vị" động cho Khách vãng lai trên Backend:
+ * Kết hợp dữ liệu phiên ẩn danh (`guestSessionId`) nếu có + đa dạng hóa theo 4 nhóm hương vị riêng biệt.
+ */
+export function getGuestHomeRecommendations(
+  products: Product[],
+  sessionInteractions: InteractionEvent[],
+  allOrders: Order[],
+  settings: AlgorithmSettings = DEFAULT_ALGORITHM_SETTINGS
+): GuestDiverseItem[] {
+  const active = products.filter((p) => !p.isOutOfStock);
+  const bestsellerMap = computeBestsellerScoreMap(active, allOrders, sessionInteractions);
+
+  // Tính nhóm hương vị khách mới tương tác trong phiên (nếu có)
+  const sessionFlavorBoost = new Map<FlavorProfile, number>();
+  const clickedIds = new Set<string>();
+  for (const ev of sessionInteractions) {
+    const p = active.find((item) => item.id === ev.product_id);
+    if (!p) continue;
+    clickedIds.add(p.id);
+    const attr = getProductAttributes(p);
+    sessionFlavorBoost.set(
+      attr.flavorProfile,
+      (sessionFlavorBoost.get(attr.flavorProfile) || 0) + (ACTION_WEIGHTS[ev.action] || 0.5)
+    );
+  }
+
+  const targetGroups: { flavor: FlavorProfile; groupTag: string }[] = [
+    { flavor: 'Trái cây', groupTag: 'Trà trái cây' },
+    { flavor: 'Sữa hạt', groupTag: 'Trà sữa · Sữa hạt' },
+    { flavor: 'Thảo mộc', groupTag: 'Trà thảo mộc' },
+    { flavor: 'Bánh ngọt', groupTag: 'Bánh ngọt' },
+  ];
+
+  const pickedIds = new Set<string>();
+  const diverse: GuestDiverseItem[] = [];
+
+  for (const grp of targetGroups) {
+    const candidates = active
+      .filter((p) => {
+        if (pickedIds.has(p.id)) return false;
+        const attr = getProductAttributes(p);
+        if (grp.flavor === 'Sữa hạt') {
+          return attr.flavorProfile === 'Sữa hạt' || attr.flavorProfile === 'Cacao & Matcha';
+        }
+        return attr.flavorProfile === grp.flavor;
+      })
+      .sort((a, b) => {
+        const aBoost =
+          (sessionFlavorBoost.get(getProductAttributes(a).flavorProfile) || 0) * 0.2 +
+          (bestsellerMap.get(a.id) || 0) * (settings.bestsellerWeight / 100 + 0.3) +
+          (a.isNewArrival ? 0.12 : 0) -
+          (clickedIds.has(a.id) ? 0.08 : 0);
+        const bBoost =
+          (sessionFlavorBoost.get(getProductAttributes(b).flavorProfile) || 0) * 0.2 +
+          (bestsellerMap.get(b.id) || 0) * (settings.bestsellerWeight / 100 + 0.3) +
+          (b.isNewArrival ? 0.12 : 0) -
+          (clickedIds.has(b.id) ? 0.08 : 0);
+        return bBoost - aBoost;
+      });
+
+    const chosen = candidates[0];
+    if (chosen) {
+      pickedIds.add(chosen.id);
+      const attr = getProductAttributes(chosen);
+      const hasSessionInterest = (sessionFlavorBoost.get(attr.flavorProfile) || 0) > 0;
+      const reasonLine = hasSessionInterest
+        ? `Gợi ý theo phiên khám phá · ${grp.groupTag} · Vị đậm ${attr.strength}/5`
+        : `${chosen.isBestSeller ? 'Best-seller' : 'Đặc trưng'} ${grp.groupTag}${
+            !attr.hasCaffeine ? ' · Không caffeine' : ''
+          }`;
+      diverse.push({
+        product: chosen,
+        groupTag: grp.groupTag,
+        tagline: chosen.shortDesc,
+        reasonLine,
+      });
+    }
+  }
+
+  return diverse;
 }
 
 /**
  * Tìm các món tương tự cho GET /api/recommend/similar/:productId
- * Kết hợp Cosine Similarity giữa 2 sản phẩm + Item-based Collaborative Filtering
+ * - Trà trái cây -> ưu tiên gợi ý Trà trái cây cùng gu (Content-based)
+ * - Bánh ngọt -> gợi ý kết hợp Đồ uống hợp vị (Cross-sell Pairing + Collaborative)
  */
 export function getSimilarProductsByAlgorithm(
   targetProduct: Product,
   allProducts: Product[],
   allOrders: Order[],
   settings: AlgorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
-  limit = 4
+  limit = 4,
+  interactions: InteractionEvent[] = []
 ): RankedProductResult[] {
+  const targetAttr = getProductAttributes(targetProduct);
   const targetVec = productToVector(targetProduct);
-  const collabMap = computeCollaborativeScoreMap([targetProduct.id], allOrders);
-  const bestsellerMap = computeBestsellerScoreMap(allProducts, allOrders);
+  const collabMap = computeCollaborativeScoreMap(
+    [targetProduct.id],
+    allOrders,
+    interactions
+  );
+  const bestsellerMap = computeBestsellerScoreMap(allProducts, allOrders, interactions);
 
   const totalWeight = Math.max(
     1,
@@ -429,16 +973,55 @@ export function getSimilarProductsByAlgorithm(
   const wCollab = settings.collabWeight / totalWeight;
   const wBest = settings.bestsellerWeight / totalWeight;
 
+  const isTargetFruitTea =
+    targetAttr.flavorProfile === 'Trái cây' && targetProduct.category === 'drinks';
+  const isTargetPastry = targetProduct.category === 'pastries';
+
   const list: RankedProductResult[] = [];
   for (const candidate of allProducts) {
     if (candidate.id === targetProduct.id || candidate.isOutOfStock) continue;
     const attr = getProductAttributes(candidate);
-    const cosineScore = computeCosineSimilarity(targetVec, productToVector(candidate));
-    const collabScore = collabMap.get(candidate.id) || 0;
+    let cosineScore = computeCosineSimilarity(targetVec, productToVector(candidate));
+    let collabScore = collabMap.get(candidate.id) || 0;
     const bestsellerScore = bestsellerMap.get(candidate.id) || 0;
-    const hybridScore =
+
+    // Quy tắc theo nhóm hương vị & Pairing:
+    // 1) Trà trái cây ưu tiên gợi ý các dòng Trà trái cây khác
+    const isFruitTeaMatch =
+      isTargetFruitTea && attr.flavorProfile === 'Trái cây' && candidate.category === 'drinks';
+    if (isFruitTeaMatch) {
+      cosineScore = Math.min(0.99, cosineScore * 1.15 + 0.08);
+    }
+
+    // 2) Bánh ngọt cross-sell thông minh với Đồ uống phù hợp (trà thanh / cà phê)
+    let isPastryDrinkPair = false;
+    let isDirectPair = false;
+    if (isTargetPastry && candidate.category === 'drinks') {
+      isDirectPair = Boolean(
+        targetProduct.pairings?.includes(candidate.id) ||
+          candidate.pairings?.includes(targetProduct.id)
+      );
+      collabScore = Math.min(1, collabScore + (isDirectPair ? 0.55 : 0.35));
+      isPastryDrinkPair = true;
+    }
+
+    let hybridScore =
       wContent * cosineScore + wCollab * collabScore + wBest * bestsellerScore;
-    const matchPercent = Math.min(99, Math.max(45, Math.round(cosineScore * 100)));
+    if (isFruitTeaMatch) {
+      hybridScore += 0.35;
+    } else if (isPastryDrinkPair) {
+      hybridScore += isDirectPair ? 0.35 : 0.2;
+    }
+    const matchPercent = Math.min(99, Math.max(48, Math.round(cosineScore * 100)));
+
+    let reasonLine = `Hương vị ${attr.flavorProfile} tương đồng (${matchPercent}%)`;
+    if (isPastryDrinkPair) {
+      reasonLine = `Dùng kèm hợp vị với ${targetProduct.name} · ${attr.flavorProfile}`;
+    } else if (isTargetFruitTea && attr.flavorProfile === 'Trái cây') {
+      reasonLine = `Cùng dòng Trà trái cây thanh mát · Độ hợp ${matchPercent}%`;
+    } else if (collabScore > 0.35) {
+      reasonLine = `Khách chọn ${targetProduct.name} thường gọi kèm · ${attr.flavorProfile}`;
+    }
 
     list.push({
       product: candidate,
@@ -450,23 +1033,32 @@ export function getSimilarProductsByAlgorithm(
       purchaseCountByUser: 0,
       dynamicTag: candidate.isNewArrival
         ? 'Món mới nên thử'
-        : matchPercent >= 74
+        : matchPercent >= 74 || isPastryDrinkPair
         ? 'Hợp gu bạn'
         : null,
-      reasonLine:
-        collabScore > 0.35
-          ? `Khách mua ${targetProduct.name} thường chọn kèm · ${attr.flavorProfile}`
-          : `Tương đồng ${matchPercent}% về hương vị ${attr.flavorProfile}`,
+      reasonLine,
     });
   }
 
-  list.sort((a, b) => b.hybridScore - a.hybridScore);
+  list.sort(
+    (a, b) =>
+      b.hybridScore - a.hybridScore || a.product.id.localeCompare(b.product.id)
+  );
   return list.slice(0, limit);
 }
 
+const SOURCE_LABELS: Record<InteractionSource, string> = {
+  home_recommend: 'Trang chủ (Gợi ý theo Gu)',
+  menu: 'Thực đơn (Xếp hạng thông minh)',
+  side_cart: 'Side-cart (Cross-sell)',
+  detail: 'Trang chi tiết (Món tương tự)',
+  for_you: 'Dành riêng cho bạn',
+  search: 'Tìm kiếm',
+};
+
 /**
  * Khởi tạo dữ liệu nhật ký hành vi (interactions table) chuẩn DB:
- * { id, user_id, product_id, action, source, is_recommended, timestamp }
+ * Sử dụng user_id thực (`cus-01`, `cus-02`, ...), KHÔNG dùng số điện thoại!
  */
 export function buildInitialInteractions(
   products: Product[],
@@ -498,47 +1090,64 @@ export function buildInitialInteractions(
     });
   };
 
-  // Seed các lượt gợi ý hiệu quả (CTR & Conversion cao)
   const highPerformers = [
-    { pid: 'tra-dao-cam-sa', views: 28, clicks: 19, adds: 14, buys: 11 },
-    { pid: 'matcha-latte-yen-mach', views: 24, clicks: 15, adds: 11, buys: 8 },
-    { pid: 'ca-phe-pho-mai', views: 22, clicks: 14, adds: 10, buys: 7 },
-    { pid: 'banh-quy-bo-vani', views: 19, clicks: 11, adds: 8, buys: 6 },
-    { pid: 'tra-vai-hoa-hong', views: 18, clicks: 10, adds: 7, buys: 5 },
+    { pid: 'tra-dao-cam-sa', views: 26, clicks: 17, adds: 12, buys: 9, viewSrc: 'home_recommend' as const, clickSrc: 'home_recommend' as const },
+    { pid: 'matcha-latte-yen-mach', views: 22, clicks: 14, adds: 10, buys: 7, viewSrc: 'for_you' as const, clickSrc: 'for_you' as const },
+    { pid: 'ca-phe-pho-mai', views: 20, clicks: 12, adds: 9, buys: 6, viewSrc: 'menu' as const, clickSrc: 'menu' as const },
+    { pid: 'banh-quy-bo-vani', views: 24, clicks: 15, adds: 11, buys: 8, viewSrc: 'side_cart' as const, clickSrc: 'side_cart' as const },
+    { pid: 'tra-vai-hoa-hong', views: 18, clicks: 10, adds: 7, buys: 5, viewSrc: 'detail' as const, clickSrc: 'detail' as const },
   ];
 
-  // Seed các món được gợi ý nhiều nhưng ít người mua (để Admin chẩn đoán thuật toán)
   const lowConversionSuggested = [
-    { pid: 'o-long-tram-huong', views: 21, clicks: 4, adds: 1, buys: 0 },
-    { pid: 'voucher-e-gift-200k', views: 18, clicks: 3, adds: 1, buys: 0 },
-    { pid: 'choi-danh-matcha-chasen', views: 16, clicks: 3, adds: 0, buys: 0 },
-    { pid: 'hop-bach-tra-mau-don', views: 15, clicks: 2, adds: 1, buys: 0 },
-    { pid: 'ong-hut-inox-eco', views: 14, clicks: 2, adds: 0, buys: 0 },
+    { pid: 'o-long-tram-huong', views: 19, clicks: 4, adds: 1, buys: 0, src: 'home_recommend' as const },
+    { pid: 'voucher-e-gift-200k', views: 16, clicks: 3, adds: 1, buys: 0, src: 'side_cart' as const },
+    { pid: 'choi-danh-matcha-chasen', views: 14, clicks: 3, adds: 0, buys: 0, src: 'detail' as const },
+    { pid: 'hop-bach-tra-mau-don', views: 13, clicks: 2, adds: 1, buys: 0, src: 'menu' as const },
+    { pid: 'ong-hut-inox-eco', views: 12, clicks: 2, adds: 0, buys: 0, src: 'for_you' as const },
   ];
 
-  const users = ['0908123456', '0912345678', '0987654321', '0933445566', '0977889900'];
+  const userIds = ['cus-01', 'cus-02', 'cus-03', 'cus-04', 'cus-05', 'cus-06', 'cus-07'];
 
-  for (const row of [...highPerformers, ...lowConversionSuggested]) {
+  for (const row of highPerformers) {
     if (!products.some((p) => p.id === row.pid)) continue;
     for (let i = 0; i < row.views; i++) {
-      pushEvent(users[i % users.length], row.pid, 'view', 'home_recommend', true, 2 + i * 2);
+      // Trải đều cả 7 ngày gần nhất lẫn 10-22 ngày trước để bộ lọc 7d/30d phản ánh khác biệt thực tế
+      const hoursAgo = i < Math.ceil(row.views * 0.72) ? 2 + i * 5 : 220 + (i % 6) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'view', row.viewSrc, true, hoursAgo);
     }
     for (let i = 0; i < row.clicks; i++) {
-      pushEvent(users[i % users.length], row.pid, 'click', 'home_recommend', true, 1.5 + i * 2);
+      const hoursAgo = i < Math.ceil(row.clicks * 0.72) ? 1.5 + i * 5 : 218 + (i % 6) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'click', row.clickSrc, true, hoursAgo);
     }
     for (let i = 0; i < row.adds; i++) {
-      pushEvent(users[i % users.length], row.pid, 'add_to_cart', 'side_cart', true, 1 + i * 2);
+      const hoursAgo = i < Math.ceil(row.adds * 0.75) ? 1 + i * 5 : 216 + (i % 6) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'add_to_cart', 'side_cart', true, hoursAgo);
     }
     for (let i = 0; i < row.buys; i++) {
-      pushEvent(users[i % users.length], row.pid, 'purchase', 'home_recommend', true, 0.5 + i * 2);
+      const hoursAgo = i < Math.ceil(row.buys * 0.75) ? 0.5 + i * 5 : 214 + (i % 6) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'purchase', row.clickSrc, true, hoursAgo);
     }
   }
 
-  // Ghi nhận thêm từ các đơn hàng thực tế
+  for (const row of lowConversionSuggested) {
+    if (!products.some((p) => p.id === row.pid)) continue;
+    for (let i = 0; i < row.views; i++) {
+      const hoursAgo = i < Math.ceil(row.views * 0.65) ? 4 + i * 6 : 240 + (i % 5) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'view', row.src, true, hoursAgo);
+    }
+    for (let i = 0; i < row.clicks; i++) {
+      const hoursAgo = i < Math.ceil(row.clicks * 0.65) ? 3 + i * 6 : 238 + (i % 5) * 48;
+      pushEvent(userIds[i % userIds.length], row.pid, 'click', row.src, true, hoursAgo);
+    }
+    for (let i = 0; i < row.adds; i++) {
+      pushEvent(userIds[i % userIds.length], row.pid, 'add_to_cart', row.src, true, 2 + i * 6);
+    }
+  }
+
   orders.slice(0, 8).forEach((ord, idx) => {
     ord.items.forEach((it) => {
       pushEvent(
-        ord.recipientPhone || 'guest',
+        ord.userId || `cus-0${(idx % 7) + 1}`,
         it.productId,
         'purchase',
         'menu',
@@ -574,25 +1183,116 @@ export interface RecommendationAnalyticsSummary {
   conversionPct: number;
   recommendedRevenue: number;
   top5MostRecommended: ProductRecommendationStat[];
+  top5HighestConversion: ProductRecommendationStat[];
   top5RecommendedLowPurchase: ProductRecommendationStat[];
+  moduleStats: ModuleRecommendationStat[];
+}
+
+export type AnalyticsWindowPeriod = '7d' | '30d' | 'all';
+export type UserSegmentAnalyticsFilter = 'all' | 'guest' | 'new_user' | 'returning_user';
+
+export function classifyActorAnalyticsBucket(
+  actorId: string,
+  validOrdersByUser: Map<string, number>
+): Exclude<UserSegmentAnalyticsFilter, 'all'> {
+  if (!actorId || actorId.startsWith('dau_sess_') || actorId === 'guest') {
+    return 'guest';
+  }
+  const orderCount = validOrdersByUser.get(actorId) || 0;
+  return orderCount >= 2 ? 'returning_user' : 'new_user';
 }
 
 export function computeRecommendationAnalytics(
   interactions: InteractionEvent[],
-  products: Product[]
+  products: Product[],
+  options?: {
+    period?: AnalyticsWindowPeriod;
+    module?: InteractionSource | 'all';
+    segment?: UserSegmentAnalyticsFilter;
+    orders?: Order[];
+    customers?: ManagedCustomerRecord[];
+  }
 ): RecommendationAnalyticsSummary {
+  const period = options?.period ?? 'all';
+  const moduleFilter = options?.module ?? 'all';
+  const segmentFilter = options?.segment ?? 'all';
+  const orders = options?.orders ?? [];
+  const customers = options?.customers ?? [];
+
+  const phoneToUserId = new Map<string, string>();
+  for (const c of customers) {
+    const norm = c.phone.replace(/\D/g, '');
+    if (norm) phoneToUserId.set(norm, c.id);
+  }
+
+  const validOrdersByUser = new Map<string, number>();
+  for (const ord of orders) {
+    if (ord.status === 'cancelled') continue;
+    const uid =
+      ord.userId ||
+      (ord.recipientPhone ? phoneToUserId.get(ord.recipientPhone.replace(/\D/g, '')) : undefined);
+    if (!uid) continue;
+    validOrdersByUser.set(uid, (validOrdersByUser.get(uid) || 0) + 1);
+  }
+
+  const nowMs = Date.now();
+  const cutoffMs =
+    period === '7d'
+      ? nowMs - 7 * 24 * 3600 * 1000
+      : period === '30d'
+      ? nowMs - 30 * 24 * 3600 * 1000
+      : 0;
+
+  const periodInteractionsRaw = cutoffMs
+    ? interactions.filter((ev) => {
+        const ts = Date.parse(ev.timestamp);
+        return Number.isNaN(ts) || ts >= cutoffMs;
+      })
+    : interactions;
+
+  const periodInteractions =
+    segmentFilter === 'all'
+      ? periodInteractionsRaw
+      : periodInteractionsRaw.filter(
+          (ev) => classifyActorAnalyticsBucket(ev.user_id, validOrdersByUser) === segmentFilter
+        );
+
+  const scopedInteractions =
+    moduleFilter === 'all'
+      ? periodInteractions
+      : periodInteractions.filter((ev) => ev.source === moduleFilter);
+
   const prodMap = new Map<string, Product>();
   for (const p of products) prodMap.set(p.id, p);
 
   const byProduct = new Map<
     string,
-    {
-      views: number;
-      clicks: number;
-      adds: number;
-      purchases: number;
-    }
+    { views: number; clicks: number; adds: number; purchases: number }
   >();
+
+  const trackedModules: InteractionSource[] = [
+    'home_recommend',
+    'menu',
+    'side_cart',
+    'detail',
+    'for_you',
+  ];
+  const byModule = new Map<
+    InteractionSource,
+    { views: number; clicks: number; adds: number; purchases: number }
+  >();
+  trackedModules.forEach((m) => byModule.set(m, { views: 0, clicks: 0, adds: 0, purchases: 0 }));
+
+  // Tính moduleStats trên toàn period để Admin so sánh các module
+  for (const ev of periodInteractions) {
+    if (!ev.is_recommended) continue;
+    const modEntry = byModule.get(ev.source);
+    if (!modEntry) continue;
+    if (ev.action === 'view') modEntry.views += 1;
+    else if (ev.action === 'click') modEntry.clicks += 1;
+    else if (ev.action === 'add_to_cart') modEntry.adds += 1;
+    else if (ev.action === 'purchase') modEntry.purchases += 1;
+  }
 
   let recViews = 0;
   let recClicks = 0;
@@ -600,7 +1300,7 @@ export function computeRecommendationAnalytics(
   let recPurchases = 0;
   let recommendedRevenue = 0;
 
-  for (const ev of interactions) {
+  for (const ev of scopedInteractions) {
     if (!ev.is_recommended) continue;
     const entry = byProduct.get(ev.product_id) || {
       views: 0,
@@ -608,6 +1308,7 @@ export function computeRecommendationAnalytics(
       adds: 0,
       purchases: 0,
     };
+
     if (ev.action === 'view') {
       entry.views += 1;
       recViews += 1;
@@ -651,12 +1352,40 @@ export function computeRecommendationAnalytics(
     });
   });
 
+  const moduleStats: ModuleRecommendationStat[] = trackedModules.map((source) => {
+    const c = byModule.get(source)!;
+    const ctrPct =
+      c.views > 0 ? Math.min(100, Math.round((c.clicks / c.views) * 1000) / 10) : 0;
+    const conversionPct =
+      c.clicks > 0 ? Math.min(100, Math.round((c.purchases / c.clicks) * 1000) / 10) : 0;
+    return {
+      source,
+      label: SOURCE_LABELS[source],
+      views: c.views,
+      clicks: c.clicks,
+      adds: c.adds,
+      purchases: c.purchases,
+      ctrPct,
+      conversionPct,
+    };
+  });
+
   const top5MostRecommended = [...stats]
     .sort((a, b) => b.recommendedViews - a.recommendedViews || b.recommendedClicks - a.recommendedClicks)
     .slice(0, 5);
 
+  const highConvPool = stats.filter((s) => s.recommendedClicks >= 2);
+  const top5HighestConversion = [...(highConvPool.length > 0 ? highConvPool : stats)]
+    .sort(
+      (a, b) =>
+        b.conversionPct - a.conversionPct ||
+        b.recommendedPurchases - a.recommendedPurchases ||
+        b.recommendedClicks - a.recommendedClicks
+    )
+    .slice(0, 5);
+
   const top5RecommendedLowPurchase = [...stats]
-    .filter((s) => s.recommendedViews >= 5)
+    .filter((s) => s.recommendedViews >= 4)
     .sort(
       (a, b) =>
         a.recommendedPurchases - b.recommendedPurchases ||
@@ -671,7 +1400,7 @@ export function computeRecommendationAnalytics(
     recClicks > 0 ? Math.min(100, Math.round((recPurchases / recClicks) * 1000) / 10) : 0;
 
   return {
-    totalInteractions: interactions.length,
+    totalInteractions: scopedInteractions.length,
     recommendedViews: recViews,
     recommendedClicks: recClicks,
     recommendedAdds: recAdds,
@@ -680,7 +1409,9 @@ export function computeRecommendationAnalytics(
     conversionPct,
     recommendedRevenue,
     top5MostRecommended,
+    top5HighestConversion,
     top5RecommendedLowPurchase,
+    moduleStats,
   };
 }
 
@@ -705,7 +1436,6 @@ export function classifyCustomerSegment(
     return { segment: 'loyal_user', label: 'User trung thành' };
   }
 
-  // Nếu có ngày đơn gần nhất cũ hơn 20 ngày hoặc chưa phát sinh đơn & điểm thấp -> Ít hoạt động
   if (validOrdersCount === 0 && record.points < 100) {
     return { segment: 'inactive_user', label: 'User ít hoạt động' };
   }

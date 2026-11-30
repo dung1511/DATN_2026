@@ -13,6 +13,7 @@ import {
   ProductCategory,
   ProductReview,
   ScreenRoute,
+  TastePreferences,
   UserProfile,
 } from './types';
 import {
@@ -33,6 +34,7 @@ import {
 import {
   buildInitialInteractions,
   DEFAULT_ALGORITHM_SETTINGS,
+  mergeAndDeduplicateInteractions,
 } from './utils/recommendationEngine';
 import { Navbar } from './components/Navbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -47,6 +49,7 @@ import {
   GrabFoodItemModal,
   GrabFoodItemOptionsPayload,
 } from './components/GrabFoodItemModal';
+import { OnboardingQuizModal, SwipeBatchItem } from './components/OnboardingQuizModal';
 import { SearchModal } from './components/Modals';
 import { HomePage } from './pages/HomePage';
 import { MenuPage } from './pages/MenuPage';
@@ -60,18 +63,51 @@ import { AdminPage } from './pages/AdminPage';
 
 const STORAGE_KEY = 'dau_tea_app_state_v3';
 const ADMIN_STORE_KEY = 'dau_tea_admin_store_v1';
+const GUEST_SESSION_KEY = 'dau_guest_session_id';
+
+function getOrCreateGuestSessionId(): string {
+  try {
+    const existing = localStorage.getItem(GUEST_SESSION_KEY);
+    if (existing && existing.startsWith('dau_sess_')) return existing;
+    const uuid =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const next = `dau_sess_${uuid}`;
+    localStorage.setItem(GUEST_SESSION_KEY, next);
+    return next;
+  } catch {
+    return `dau_sess_${Date.now()}`;
+  }
+}
 
 export default function App() {
   const [route, setRoute] = useState<ScreenRoute>('home');
   const [menuCategory, setMenuCategory] = useState<'all' | ProductCategory>('all');
   const [selectedProductId, setSelectedProductId] = useState<string>('tra-dao-cam-sa');
 
+  const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
+  const [showOnboardingQuiz, setShowOnboardingQuiz] = useState(false);
+
   const [user, setUser] = useState<UserProfile>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.user) return parsed.user;
+        if (parsed.user) {
+          const u = parsed.user as Partial<UserProfile>;
+          return {
+            ...INITIAL_USER_PROFILE,
+            ...u,
+            id:
+              u.id ||
+              (u.role === 'admin'
+                ? 'adm-01'
+                : u.phone === '0908123456'
+                ? 'cus-01'
+                : `usr-${Date.now()}`),
+          };
+        }
       }
     } catch {
       // ignore storage errors
@@ -238,9 +274,35 @@ export default function App() {
     fetch('/api/recommend/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ products, orders: allStoreOrders }),
+      body: JSON.stringify({
+        products,
+        orders: allStoreOrders,
+        users: managedCustomers,
+        activeUser: user,
+      }),
     }).catch(() => undefined);
-  }, [products, allStoreOrders]);
+  }, [products, allStoreOrders, managedCustomers, user]);
+
+  // Gộp log hành vi Guest -> User thực (CHỈ gộp/khử trùng bảng `interactions`, tuyệt đối KHÔNG đụng tới giỏ hàng thực tế)
+  const mergeGuestSession = useCallback(
+    (targetUserId: string) => {
+      if (!guestSessionId || !targetUserId) return;
+      setInteractions(
+        (prev) =>
+          mergeAndDeduplicateInteractions(prev, guestSessionId, targetUserId, 60_000)
+            .merged
+      );
+      fetch('/api/interactions/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: guestSessionId,
+          userId: targetUserId,
+        }),
+      }).catch(() => undefined);
+    },
+    [guestSessionId]
+  );
 
   const trackInteraction = useCallback(
     (
@@ -249,10 +311,10 @@ export default function App() {
       source: InteractionSource,
       isRecommended = false
     ) => {
-      const userId = user.isSignedIn ? user.phone : 'guest';
+      const actorId = user.isSignedIn ? user.id : guestSessionId;
       const event: InteractionEvent = {
         id: `int-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        user_id: userId,
+        user_id: actorId,
         product_id: productId,
         action,
         source,
@@ -265,7 +327,8 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          user_id: userId,
+          user_id: actorId,
+          sessionId: guestSessionId,
           product_id: productId,
           action,
           source,
@@ -273,7 +336,40 @@ export default function App() {
         }),
       }).catch(() => undefined);
     },
-    [user.isSignedIn, user.phone]
+    [user.isSignedIn, user.id, guestSessionId]
+  );
+
+  const handleFlushSwipeBatch = useCallback(
+    (items: SwipeBatchItem[]) => {
+      if (!items || items.length === 0) return;
+      const actorId = user.isSignedIn ? user.id : guestSessionId;
+      const eventsPayload = items.map((it) => ({
+        user_id: actorId,
+        sessionId: guestSessionId,
+        product_id: it.productId,
+        action: (it.direction === 'right' ? 'click' : 'view') as InteractionAction,
+        source: 'for_you' as InteractionSource,
+        is_recommended: true,
+        timestamp: it.timestamp,
+      }));
+
+      setInteractions((prev) => [
+        ...eventsPayload
+          .map((e, i) => ({
+            id: `int-swipe-${Date.now()}-${i}`,
+            ...e,
+          }))
+          .reverse(),
+        ...prev,
+      ].slice(0, 1200));
+
+      fetch('/api/interactions/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: eventsPayload }),
+      }).catch(() => undefined);
+    },
+    [user.isSignedIn, user.id, guestSessionId]
   );
 
   const navigate = useCallback((nextRoute: ScreenRoute) => {
@@ -289,7 +385,6 @@ export default function App() {
 
   const handleSelectProduct = useCallback(
     (productId: string) => {
-      trackInteraction(productId, 'view', 'menu', false);
       const found = products.find((p) => p.id === productId);
       if (found) {
         setCustomizingProduct(found);
@@ -299,7 +394,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
-    [products, trackInteraction]
+    [products]
   );
 
   const handleOpenProductDetailPage = useCallback((productId: string) => {
@@ -468,13 +563,9 @@ export default function App() {
     [trackInteraction]
   );
 
-  const handleQuickAdd = useCallback(
-    (product: Product) => {
-      trackInteraction(product.id, 'view', 'menu', false);
-      setCustomizingProduct(product);
-    },
-    [trackInteraction]
-  );
+  const handleQuickAdd = useCallback((product: Product) => {
+    setCustomizingProduct(product);
+  }, []);
 
   const handleQuickAddInsideSideCart = useCallback(
     (product: Product) => {
@@ -598,6 +689,11 @@ export default function App() {
   const recordOrderForAdmin = useCallback(
     (newOrder: Order, pointsEarned = 0, pointsSpent = 0) => {
       setAllStoreOrders((prev) => [newOrder, ...prev]);
+      fetch('/api/orders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newOrder),
+      }).catch(() => undefined);
       newOrder.items.forEach((it) => {
         const isRec =
           it.optionsSummary.includes('Gợi ý') || it.optionsSummary.includes('Combo');
@@ -610,9 +706,14 @@ export default function App() {
       });
       const normPhone = normalizePhoneDigits(newOrder.recipientPhone);
       setManagedCustomers((prev) => {
-        const exists = prev.some((c) => normalizePhoneDigits(c.phone) === normPhone);
+        const exists = prev.some(
+          (c) =>
+            (newOrder.userId && c.id === newOrder.userId) ||
+            normalizePhoneDigits(c.phone) === normPhone
+        );
         if (exists) {
           return prev.map((c) =>
+            (newOrder.userId && c.id === newOrder.userId) ||
             normalizePhoneDigits(c.phone) === normPhone
               ? {
                   ...c,
@@ -624,7 +725,7 @@ export default function App() {
         }
         return [
           {
-            id: `cus-${Date.now()}`,
+            id: newOrder.userId || `cus-${Date.now()}`,
             name: newOrder.recipientName,
             phone: normPhone,
             email: 'khachhang@dau.vn',
@@ -662,6 +763,7 @@ export default function App() {
 
       const newOrder: Order = {
         id: newOrderId,
+        userId: user.id,
         date: buildOrderDate(),
         status: 'delivered',
         statusLabel: 'Đã xác nhận & Đang pha chế',
@@ -713,7 +815,7 @@ export default function App() {
         keyId: Date.now(),
       });
     },
-    [cart, orders.length, recordOrderForAdmin]
+    [cart, orders.length, recordOrderForAdmin, user.id]
   );
 
   const handleCheckoutGuestCreateMember = useCallback(
@@ -733,6 +835,7 @@ export default function App() {
       if (cart.length === 0) return;
 
       const isDemoReturningPhone = payload.guestPhone === '0908123456';
+      const createdUserId = isDemoReturningPhone ? 'cus-01' : `usr-${Date.now()}`;
       const baseOrders = isDemoReturningPhone ? orders : [];
       const orderNumber = Math.floor(1025 + baseOrders.length);
       const newOrderId = `#DAU${orderNumber}`;
@@ -750,6 +853,7 @@ export default function App() {
 
       const newOrder: Order = {
         id: newOrderId,
+        userId: createdUserId,
         date: buildOrderDate(),
         status: 'delivered',
         statusLabel: 'Đã xác nhận & Đang pha chế',
@@ -784,11 +888,13 @@ export default function App() {
 
       setAddresses((prev) => [newAddress, ...prev.map((a) => ({ ...a, isDefault: false }))]);
       setOrders([newOrder, ...baseOrders]);
+      mergeGuestSession(createdUserId);
       recordOrderForAdmin(newOrder, payload.earnedPoints, 0);
       setCart([]);
       setGuestReceipt(null);
       setUser((prev) => ({
         ...prev,
+        id: createdUserId,
         role: 'customer',
         name: payload.guestName,
         phone: payload.guestPhone,
@@ -807,7 +913,7 @@ export default function App() {
         keyId: Date.now(),
       });
     },
-    [cart, orders, recordOrderForAdmin]
+    [cart, mergeGuestSession, orders, recordOrderForAdmin]
   );
 
   const handleCheckoutGuestOnly = useCallback(
@@ -1004,6 +1110,7 @@ export default function App() {
       if (adminCheck.isValid) {
         setUser((prev) => ({
           ...prev,
+          id: 'adm-01',
           role: 'admin',
           name: ADMIN_CREDENTIALS.name,
           phone: ADMIN_CREDENTIALS.phone,
@@ -1027,9 +1134,11 @@ export default function App() {
       const isNewUser = Boolean(payload.isNewRegistration && normalized !== '0908123456');
 
       if (isNewUser) {
+        const newUserId = `usr-${Date.now()}`;
         const finalName = payload.name || 'Thành viên DAU';
         setUser((prev) => ({
           ...prev,
+          id: newUserId,
           role: 'customer',
           name: finalName,
           phone: normalized,
@@ -1037,12 +1146,15 @@ export default function App() {
           points: 50,
           tier: 'Thành viên DAU Mới',
           tasteMatchPercent: 85,
+          tasteTags: [],
+          tastePreferences: undefined,
+          onboardingCompleted: false,
         }));
         setOrders([]);
         if (!existingCustomer) {
           setManagedCustomers((prev) => [
             {
-              id: `cus-${Date.now()}`,
+              id: newUserId,
               name: finalName,
               phone: normalized,
               email: 'member@dau.vn',
@@ -1051,14 +1163,22 @@ export default function App() {
               status: 'active',
               joinedDate: new Date().toLocaleDateString('vi-VN'),
               favoriteDrink: 'Chưa đặt món',
+              tasteTags: [],
             },
             ...prev,
           ]);
         }
+        mergeGuestSession(newUserId);
+        setShowOnboardingQuiz(true);
         setSnackbarMessage(
           `Đăng ký thành công! Chào mừng ${finalName} gia nhập DAU Club (+50 điểm chào mừng).`
         );
       } else {
+        const resolvedUserId =
+          existingCustomer?.id ||
+          (normalized === '0908123456' || payload.provider
+            ? 'cus-01'
+            : `usr-${normalized || Date.now()}`);
         const finalName =
           payload.name ||
           existingCustomer?.name ||
@@ -1067,6 +1187,7 @@ export default function App() {
             : user.name);
         setUser((prev) => ({
           ...prev,
+          id: resolvedUserId,
           role: 'customer',
           name: finalName,
           phone: normalized || prev.phone,
@@ -1079,15 +1200,25 @@ export default function App() {
           tier:
             existingCustomer?.tier ??
             (normalized === '0908123456' ? INITIAL_USER_PROFILE.tier : prev.tier),
+          tasteTags:
+            existingCustomer?.tasteTags && existingCustomer.tasteTags.length > 0
+              ? existingCustomer.tasteTags
+              : prev.tasteTags,
+          tastePreferences:
+            existingCustomer?.tastePreferences ??
+            (resolvedUserId === 'cus-01'
+              ? INITIAL_USER_PROFILE.tastePreferences
+              : prev.tastePreferences),
         }));
         if ((normalized === '0908123456' || payload.provider) && orders.length === 0) {
           setOrders(INITIAL_ORDERS);
         }
+        mergeGuestSession(resolvedUserId);
         setSnackbarMessage(`Chào mừng ${finalName} quay trở lại DAU Club!`);
       }
       navigate('home');
     },
-    [managedCustomers, navigate, orders.length, user.name]
+    [managedCustomers, mergeGuestSession, navigate, orders.length, user.name]
   );
 
   const handleSignOut = useCallback(() => {
@@ -1204,6 +1335,7 @@ export default function App() {
           <HomePage
             products={products}
             user={user}
+            guestSessionId={guestSessionId}
             orders={orders}
             allOrders={allStoreOrders}
             algorithmSettings={algorithmSettings}
@@ -1254,7 +1386,34 @@ export default function App() {
             onAddCombo={handleAddCombo}
             onUpdateTasteTags={(tags) => {
               setUser((prev) => ({ ...prev, tasteTags: tags }));
-              setSnackbarMessage('Đã cập nhật hồ sơ vị giác cá nhân!');
+              setManagedCustomers((prev) =>
+                prev.map((c) => (c.id === user.id ? { ...c, tasteTags: tags } : c))
+              );
+              setSnackbarMessage('Đã cập nhật từ khóa vị giác cá nhân!');
+            }}
+            onUpdateTastePreferences={async (prefs: TastePreferences, silent = false) => {
+              setUser((prev) => ({
+                ...prev,
+                tastePreferences: prefs,
+                onboardingCompleted: true,
+              }));
+              setManagedCustomers((prev) =>
+                prev.map((c) =>
+                  c.id === user.id ? { ...c, tastePreferences: prefs } : c
+                )
+              );
+              await fetch('/api/user/preferences', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  userId: user.id,
+                  tastePreferences: prefs,
+                  tasteTags: user.tasteTags,
+                }),
+              }).catch(() => undefined);
+              if (!silent) {
+                setSnackbarMessage('Đã lưu Gu của tôi & đồng bộ thuật toán gợi ý!');
+              }
             }}
             onNavigate={navigate}
             onDemoCrossSellToast={() => {
@@ -1429,6 +1588,58 @@ export default function App() {
             const el = document.getElementById('checkout-panel');
             if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }, 120);
+        }}
+      />
+
+      <OnboardingQuizModal
+        open={showOnboardingQuiz}
+        userName={user.name}
+        initialPreferences={user.tastePreferences}
+        initialTags={user.tasteTags}
+        onFlushSwipeBatch={handleFlushSwipeBatch}
+        onSavePreferences={(prefs, tags) => {
+          setUser((prev) => ({
+            ...prev,
+            tastePreferences: prefs,
+            tasteTags: tags,
+            onboardingCompleted: true,
+            tasteMatchPercent: 92,
+          }));
+          setManagedCustomers((prev) =>
+            prev.map((c) =>
+              c.id === user.id
+                ? { ...c, tastePreferences: prefs, tasteTags: tags }
+                : c
+            )
+          );
+          fetch('/api/user/preferences', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userId: user.id,
+              tastePreferences: prefs,
+              tasteTags: tags,
+            }),
+          }).catch(() => undefined);
+          setShowOnboardingQuiz(false);
+          setSnackbarMessage('Đã lưu Gu thưởng thức của bạn — gợi ý trang chủ đã cập nhật!');
+        }}
+        onSkip={() => {
+          setUser((prev) => ({
+            ...prev,
+            tasteTags: [],
+            tastePreferences: undefined,
+            onboardingCompleted: true,
+          }));
+          setManagedCustomers((prev) =>
+            prev.map((c) =>
+              c.id === user.id
+                ? { ...c, tasteTags: [], tastePreferences: undefined }
+                : c
+            )
+          );
+          setShowOnboardingQuiz(false);
+          setSnackbarMessage('Đã bỏ qua khảo sát — hiển thị Best-seller, Món mới & gợi ý theo khung giờ!');
         }}
       />
 

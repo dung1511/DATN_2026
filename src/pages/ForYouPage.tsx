@@ -1,5 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { CartItem, Order, Product, ScreenRoute, UserProfile } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CartItem,
+  MilkPreference,
+  Order,
+  Product,
+  ScreenRoute,
+  TastePreferences,
+  UserProfile,
+} from '../types';
 import {
   formatVnd,
   FREESHIP_THRESHOLD,
@@ -33,6 +41,10 @@ interface ForYouPageProps {
   ) => void;
   onAddCombo: () => void;
   onUpdateTasteTags: (tags: string[]) => void;
+  onUpdateTastePreferences?: (
+    prefs: TastePreferences,
+    silent?: boolean
+  ) => Promise<void> | void;
   onNavigate: (route: ScreenRoute) => void;
   onDemoCrossSellToast: () => void;
   onDemoPostPurchaseToast: () => void;
@@ -77,6 +89,19 @@ const MOOD_OPTIONS: { id: MoodType; label: string; icon: string }[] = [
   { id: 'light', label: 'Thanh nhẹ ít calo', icon: 'eco' },
 ];
 
+const DEFAULT_PREFS: TastePreferences = {
+  caffeineStrength: 2,
+  sweetness: 2,
+  sourness: 3,
+  milkType: 'none',
+};
+
+const MILK_PREF_LABELS: Record<MilkPreference, string> = {
+  none: 'Không sữa',
+  dairy: 'Sữa tươi',
+  plant: 'Sữa hạt',
+};
+
 export const ForYouPage: React.FC<ForYouPageProps> = ({
   user,
   cart,
@@ -86,11 +111,55 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
   onAddConfiguredProduct,
   onAddCombo,
   onUpdateTasteTags,
+  onUpdateTastePreferences,
   onNavigate,
   onDemoCrossSellToast,
   onDemoPostPurchaseToast,
 }) => {
   const [editingTags, setEditingTags] = useState(false);
+  const [tastePrefs, setTastePrefs] = useState<TastePreferences>(
+    user.tastePreferences || DEFAULT_PREFS
+  );
+  const [prefSyncStatus, setPrefSyncStatus] = useState<'idle' | 'pending' | 'saving' | 'saved'>('idle');
+  const userEditedPrefsRef = useRef(false);
+
+  useEffect(() => {
+    if (user.tastePreferences) {
+      userEditedPrefsRef.current = false;
+      setTastePrefs(user.tastePreferences);
+    }
+  }, [user.tastePreferences]);
+
+  // Debounce 500ms khi người dùng kéo thanh trượt hoặc đổi loại sữa + hiển thị spinner đang đồng bộ
+  useEffect(() => {
+    if (!userEditedPrefsRef.current) return;
+    let active = true;
+    setPrefSyncStatus('pending');
+    const timer = window.setTimeout(async () => {
+      if (!active) return;
+      setPrefSyncStatus('saving');
+      try {
+        await onUpdateTastePreferences?.(tastePrefs, true);
+      } finally {
+        if (active) {
+          userEditedPrefsRef.current = false;
+          setPrefSyncStatus('saved');
+        }
+      }
+    }, 500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [tastePrefs, onUpdateTastePreferences]);
+
+  const updateTastePrefField = <K extends keyof TastePreferences>(
+    key: K,
+    value: TastePreferences[K]
+  ) => {
+    userEditedPrefsRef.current = true;
+    setTastePrefs((prev) => ({ ...prev, [key]: value }));
+  };
 
   const [timeSlot, setTimeSlot] = useState<TimeSlot>(() => detectCurrentTimeSlot());
   const [weather, setWeather] = useState<WeatherType>('sunny');
@@ -412,25 +481,227 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {(editingTags ? AVAILABLE_TASTE_TAGS : user.tasteTags).map((tag) => {
-                    const selected = user.tasteTags.includes(tag);
+                  {(editingTags
+                    ? AVAILABLE_TASTE_TAGS
+                    : user.tasteTags.length > 0
+                    ? user.tasteTags
+                    : ['#ChưaChọnTag']
+                  ).map((tag) => {
+                    const isPlaceholder = tag === '#ChưaChọnTag';
+                    const selected = !isPlaceholder && user.tasteTags.includes(tag);
                     return (
                       <button
                         key={tag}
                         type="button"
-                        disabled={!editingTags}
-                        onClick={() => toggleTag(tag)}
+                        disabled={!editingTags || isPlaceholder}
+                        onClick={() => !isPlaceholder && toggleTag(tag)}
                         className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
                           selected
                             ? 'bg-primary text-on-primary'
                             : 'bg-surface-container-low text-on-surface-variant border border-outline-variant/40'
-                        } ${editingTags ? 'cursor-pointer hover:scale-105' : 'cursor-default'}`}
+                        } ${editingTags && !isPlaceholder ? 'cursor-pointer hover:scale-105' : 'cursor-default'}`}
                       >
                         {tag}
-                        {editingTags && (selected ? ' ✓' : ' +')}
+                        {editingTags && !isPlaceholder && (selected ? ' ✓' : ' +')}
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Gu của tôi — Interactive 1-5 Sliders & Milk Type (Debounced 500ms) */}
+              <div className="mt-6 pt-5 border-t border-outline-variant/35 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold uppercase tracking-wider text-secondary">
+                        Gu của tôi · Thanh trượt khẩu vị (1–5)
+                      </span>
+                      {(prefSyncStatus === 'pending' || prefSyncStatus === 'saving') && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary"
+                          aria-live="polite"
+                        >
+                          <svg
+                            className="w-3.5 h-3.5 animate-spin text-primary"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            aria-hidden="true"
+                          >
+                            <circle
+                              className="opacity-25"
+                              cx="12"
+                              cy="12"
+                              r="10"
+                              stroke="currentColor"
+                              strokeWidth="3"
+                            />
+                            <path
+                              className="opacity-85"
+                              fill="currentColor"
+                              d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
+                            />
+                          </svg>
+                          <span>
+                            {prefSyncStatus === 'saving'
+                              ? 'Đang cập nhật hệ thống...'
+                              : 'Đang chuẩn bị đồng bộ...'}
+                          </span>
+                        </span>
+                      )}
+                      {prefSyncStatus === 'saved' && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#16A34A]">
+                          <span className="material-symbols-outlined text-[14px]">check_circle</span>
+                          <span>Đã đồng bộ</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant mt-0.5">
+                      {prefSyncStatus === 'pending' || prefSyncStatus === 'saving'
+                        ? 'Hệ thống đang tính lại độ hợp gu từ thanh trượt vị giác của bạn.'
+                        : prefSyncStatus === 'saved'
+                        ? 'Khẩu vị mới đã được lưu và áp dụng cho các gợi ý tiếp theo.'
+                        : 'Cập nhật trực tiếp khẩu vị cá nhân để DAU gợi ý chuẩn gu hơn.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={prefSyncStatus === 'saving'}
+                    onClick={async () => {
+                      userEditedPrefsRef.current = false;
+                      setPrefSyncStatus('saving');
+                      try {
+                        await onUpdateTastePreferences?.(tastePrefs, false);
+                      } finally {
+                        setPrefSyncStatus('saved');
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+                  >
+                    {prefSyncStatus === 'saving' && (
+                      <svg
+                        className="w-3.5 h-3.5 animate-spin"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          className="opacity-25"
+                          cx="12"
+                          cy="12"
+                          r="10"
+                          stroke="currentColor"
+                          strokeWidth="3"
+                        />
+                        <path
+                          className="opacity-85"
+                          fill="currentColor"
+                          d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"
+                        />
+                      </svg>
+                    )}
+                    <span>Lưu Gu của tôi</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-surface-container-low/60 p-4 rounded-2xl border border-outline-variant/35">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="pref-caffeine" className="font-semibold text-espresso">
+                        Độ đậm / Caffeine
+                      </label>
+                      <span className="font-mono-num font-bold text-primary">
+                        {tastePrefs.caffeineStrength}/5
+                      </span>
+                    </div>
+                    <input
+                      id="pref-caffeine"
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={tastePrefs.caffeineStrength}
+                      onChange={(e) =>
+                        updateTastePrefField(
+                          'caffeineStrength',
+                          Number(e.target.value) as 1 | 2 | 3 | 4 | 5
+                        )
+                      }
+                      className="w-full accent-[#2C4C35] cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="pref-sweetness" className="font-semibold text-espresso">
+                        Độ ngọt
+                      </label>
+                      <span className="font-mono-num font-bold text-primary">
+                        {tastePrefs.sweetness}/5
+                      </span>
+                    </div>
+                    <input
+                      id="pref-sweetness"
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={tastePrefs.sweetness}
+                      onChange={(e) =>
+                        updateTastePrefField(
+                          'sweetness',
+                          Number(e.target.value) as 1 | 2 | 3 | 4 | 5
+                        )
+                      }
+                      className="w-full accent-[#2C4C35] cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="pref-sourness" className="font-semibold text-espresso">
+                        Độ chua thanh
+                      </label>
+                      <span className="font-mono-num font-bold text-primary">
+                        {tastePrefs.sourness}/5
+                      </span>
+                    </div>
+                    <input
+                      id="pref-sourness"
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={tastePrefs.sourness}
+                      onChange={(e) =>
+                        updateTastePrefField(
+                          'sourness',
+                          Number(e.target.value) as 1 | 2 | 3 | 4 | 5
+                        )
+                      }
+                      className="w-full accent-[#2C4C35] cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs font-semibold text-espresso">Loại sữa ưa thích:</span>
+                  <div className="flex flex-wrap gap-2">
+                    {(['none', 'dairy', 'plant'] as MilkPreference[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => updateTastePrefField('milkType', m)}
+                        className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                          tastePrefs.milkType === m
+                            ? 'bg-espresso text-[#faf4ea] border-espresso'
+                            : 'bg-surface-container-low text-on-surface-variant border-outline-variant/45 hover:border-pastel-sage'
+                        }`}
+                      >
+                        {MILK_PREF_LABELS[m]}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -463,28 +734,45 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
                     Độ tương thích vị giác
                   </span>
                   <h2 className="font-display text-xl font-bold text-espresso mt-0.5">
-                    Gu Thanh Mát · Ít Ngọt
+                    {tastePrefs.sweetness <= 2 ? 'Gu Thanh Mát · Ít Ngọt' : 'Gu Đậm Đà · Cân Bằng'}
                   </h2>
                   <p className="font-prose text-xs text-on-surface-variant mt-1 leading-relaxed">
-                    Ưu tiên cốt trà ủ lạnh nguyên bản, trái cây tươi tự nhiên và sữa hạt thuần chay.
+                    Ưu tiên: {MILK_PREF_LABELS[tastePrefs.milkType]} · Độ đậm{' '}
+                    {tastePrefs.caffeineStrength}/5 · Chua thanh {tastePrefs.sourness}/5.
                   </p>
                 </div>
               </div>
 
               <div className="mt-6 space-y-3">
                 {[
-                  { label: 'Độ ngọt thanh', pct: 45, desc: '50% đường tự nhiên' },
-                  { label: 'Hương hoa & trái cây', pct: 88, desc: 'Đào, Sen, Vải hồng' },
-                  { label: 'Thảo mộc ủ lạnh', pct: 76, desc: 'Dịu nhẹ, ít chát' },
+                  {
+                    label: 'Độ đậm / Caffeine',
+                    pct: tastePrefs.caffeineStrength * 20,
+                    desc: `${tastePrefs.caffeineStrength}/5 (${
+                      tastePrefs.caffeineStrength <= 2 ? 'Êm dịu' : tastePrefs.caffeineStrength >= 4 ? 'Đậm vị' : 'Vừa vặn'
+                    })`,
+                  },
+                  {
+                    label: 'Độ ngọt mong muốn',
+                    pct: tastePrefs.sweetness * 20,
+                    desc: `${tastePrefs.sweetness}/5 (${
+                      tastePrefs.sweetness <= 2 ? 'Ít ngọt thanh' : tastePrefs.sweetness >= 4 ? 'Ngọt đậm' : 'Cân bằng'
+                    })`,
+                  },
+                  {
+                    label: 'Độ chua thanh trái cây',
+                    pct: tastePrefs.sourness * 20,
+                    desc: `${tastePrefs.sourness}/5 · ${MILK_PREF_LABELS[tastePrefs.milkType]}`,
+                  },
                 ].map((bar) => (
                   <div key={bar.label} className="space-y-1">
                     <div className="flex justify-between text-xs">
                       <span className="font-semibold text-espresso">{bar.label}</span>
-                      <span className="text-on-surface-variant">{bar.desc}</span>
+                      <span className="font-mono-num text-on-surface-variant">{bar.desc}</span>
                     </div>
                     <div className="h-2 rounded-full bg-surface-container-lowest overflow-hidden">
                       <div
-                        className="h-full rounded-full bg-primary transition-all duration-700"
+                        className="h-full rounded-full bg-primary transition-all duration-500"
                         style={{ width: `${bar.pct}%` }}
                       />
                     </div>

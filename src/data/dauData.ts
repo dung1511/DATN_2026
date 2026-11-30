@@ -1,4 +1,14 @@
-import { Address, CartItem, Order, Product, ProductReview, UserProfile } from '../types';
+import {
+  Address,
+  CartItem,
+  FlavorProfile,
+  MilkPreference,
+  Order,
+  Product,
+  ProductAttributes,
+  ProductReview,
+  UserProfile,
+} from '../types';
 
 export const DAU_LOGO_URL =
   'https://lh3.googleusercontent.com/aida/ALJJyrAUCVmKuctaftgV_ORT4bRGWN5Y_YF4OOQZH8Z_3jPYCk33kZxCSgmtdQhG2z66AWBVOJe2nX-zPBl3TTq0jxfVLymAn9lJOmA0pjlQli0p4yqHfmvBiVAGOnRUSwUFBoi5PXTkaVN0cewlQUQ1FnEo4QC1BL_T1nUNT0RLIrxVvRc3yRlfpudje7SnVxrxEuIU0TLX9YUk8CZwon1kPylg0RPEbBACpD3tuBNf040I';
@@ -45,7 +55,7 @@ export const VOUCHERS: Record<string, { code: string; label: string; discountTyp
   },
 };
 
-export const PRODUCTS: Product[] = [
+const RAW_PRODUCTS: Product[] = [
   {
     id: 'tra-dao-cam-sa',
     slug: 'tra-dao-cam-sa',
@@ -1590,6 +1600,90 @@ export const PRODUCTS: Product[] = [
   },
 ];
 
+interface ExplicitSensorySpec {
+  caffeineScore: 1 | 2 | 3 | 4 | 5;
+  sweetnessLevel: 1 | 2 | 3 | 4 | 5;
+  sournessLevel: 1 | 2 | 3 | 4 | 5;
+  creaminessLevel: 1 | 2 | 3 | 4 | 5;
+  milkType: MilkPreference;
+  flavorProfile: FlavorProfile;
+  hasCaffeine: boolean;
+  flavorTags: string[];
+}
+
+const EXPLICIT_PRODUCT_SPECS: Record<string, ExplicitSensorySpec> = {
+  'tra-dao-cam-sa': { caffeineScore: 3, sweetnessLevel: 3, sournessLevel: 4, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'đào', 'cam sả', 'thanh mát'] },
+  'tra-dao-hong-van-nam': { caffeineScore: 3, sweetnessLevel: 3, sournessLevel: 4, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'đào hồng', 'hoa mộc'] },
+  'matcha-latte-yen-mach': { caffeineScore: 3, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Cacao & Matcha', hasCaffeine: true, flavorTags: ['matcha', 'sữa hạt', 'thuần chay', 'ít ngọt'] },
+  'tra-sen-bach-diep': { caffeineScore: 2, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['trà sen', 'nguyên bản', '0% đường'] },
+  'tra-vai-hoa-hong': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 3, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'vải thiều', 'hoa hồng'] },
+  'bach-tra-cam-que': { caffeineScore: 1, sweetnessLevel: 2, sournessLevel: 2, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Thảo mộc', hasCaffeine: false, flavorTags: ['thảo mộc', 'cam quế', 'không caffeine', 'ấm áp'] },
+  'oolong-dao-moc-chau': { caffeineScore: 3, sweetnessLevel: 2, sournessLevel: 3, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'oolong', 'đào', 'ít ngọt'] },
+  'tra-sua-oolong-tran-chau': { caffeineScore: 3, sweetnessLevel: 4, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Sữa hạt', hasCaffeine: true, flavorTags: ['trà sữa', 'oolong', 'sữa hạt', 'trân châu'] },
+  'tra-dau-tam-moc-chau': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 4, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'dâu tằm', 'chua thanh'] },
+  'tra-man-hau-tam-hoa': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 5, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'mận hậu', 'chua thanh'] },
+  'tra-oi-hong-muoi-hong': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 4, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'ổi hồng', 'muối hồng'] },
+  'tra-gao-lut-cuc-mat-ong': { caffeineScore: 1, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Thảo mộc', hasCaffeine: false, flavorTags: ['thảo mộc', 'gạo lứt', 'hoa cúc', 'không caffeine'] },
+  'o-long-tram-huong': { caffeineScore: 4, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['oolong', 'trà nguyên bản', 'đậm vị', '0% đường'] },
+  'cold-brew-dua-luoi': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 2, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'cold brew', 'dưa lưới'] },
+  'olong-sua-nuong-pho-mai': { caffeineScore: 3, sweetnessLevel: 4, sournessLevel: 1, creaminessLevel: 5, milkType: 'dairy', flavorProfile: 'Sữa hạt', hasCaffeine: true, flavorTags: ['trà sữa', 'kem phô mai', 'sữa tươi'] },
+  'tra-shan-tuyet-ta-xua': { caffeineScore: 4, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['shan tuyết', 'trà cổ thụ', 'đậm vị'] },
+  'hong-tra-buoi-hong': { caffeineScore: 3, sweetnessLevel: 2, sournessLevel: 4, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: true, flavorTags: ['trà trái cây', 'hồng trà', 'bưởi hồng'] },
+  'sua-gao-lut-hat-sen': { caffeineScore: 1, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Sữa hạt', hasCaffeine: false, flavorTags: ['sữa hạt', 'hạt sen', 'không caffeine', 'thuần chay'] },
+  'cacao-nong-moc': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 3, milkType: 'plant', flavorProfile: 'Cacao & Matcha', hasCaffeine: true, flavorTags: ['cacao', 'đậm vị', 'ít ngọt', 'món nóng'] },
+  'cacao-sua-yen-mach-da': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Cacao & Matcha', hasCaffeine: true, flavorTags: ['cacao', 'sữa yến mạch', 'thuần chay'] },
+  'ca-phe-cold-brew-cam-thao': { caffeineScore: 5, sweetnessLevel: 1, sournessLevel: 2, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Cà phê', hasCaffeine: true, flavorTags: ['cà phê', 'cold brew', 'caffeine cao', 'ít ngọt'] },
+  'ca-phe-sua-yen-mach-nong': { caffeineScore: 4, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Cà phê', hasCaffeine: true, flavorTags: ['cà phê', 'sữa yến mạch', 'thuần chay'] },
+  'ca-phe-kem-muoi-himalaya': { caffeineScore: 5, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 5, milkType: 'dairy', flavorProfile: 'Cà phê', hasCaffeine: true, flavorTags: ['cà phê', 'kem muối', 'đậm vị'] },
+  'ca-phe-pho-mai': { caffeineScore: 5, sweetnessLevel: 4, sournessLevel: 1, creaminessLevel: 5, milkType: 'dairy', flavorProfile: 'Cà phê', hasCaffeine: true, flavorTags: ['cà phê', 'phô mai', 'đậm vị', 'best-seller'] },
+  'banh-quy-bo-vani': { caffeineScore: 1, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 3, milkType: 'dairy', flavorProfile: 'Bánh ngọt', hasCaffeine: false, flavorTags: ['bánh ngọt', 'bơ vani', 'ít ngọt'] },
+  'banh-flan-cot-dua': { caffeineScore: 1, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Bánh ngọt', hasCaffeine: false, flavorTags: ['bánh ngọt', 'cốt dừa', 'ít ngọt'] },
+  'macaron-tra-moc': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 3, milkType: 'dairy', flavorProfile: 'Bánh ngọt', hasCaffeine: true, flavorTags: ['bánh ngọt', 'macaron', 'trà mộc'] },
+  'hat-dieu-rang-cui-que': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 2, milkType: 'none', flavorProfile: 'Bánh ngọt', hasCaffeine: false, flavorTags: ['ăn nhẹ', 'hạt điều', 'quế', 'không đường'] },
+  'banh-tiramisu-matcha': { caffeineScore: 2, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 5, milkType: 'dairy', flavorProfile: 'Bánh ngọt', hasCaffeine: true, flavorTags: ['bánh ngọt', 'tiramisu', 'matcha'] },
+  'banh-mochi-matcha': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 2, milkType: 'none', flavorProfile: 'Bánh ngọt', hasCaffeine: true, flavorTags: ['bánh ngọt', 'mochi', 'matcha', 'thuần chay'] },
+  'banh-bo-thot-not': { caffeineScore: 1, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 3, milkType: 'plant', flavorProfile: 'Bánh ngọt', hasCaffeine: false, flavorTags: ['bánh ngọt', 'thốt nốt', 'thuần chay'] },
+  'banh-chuoi-nuong-cot-dua': { caffeineScore: 1, sweetnessLevel: 3, sournessLevel: 1, creaminessLevel: 4, milkType: 'plant', flavorProfile: 'Bánh ngọt', hasCaffeine: false, flavorTags: ['bánh ngọt', 'chuối nướng', 'cốt dừa'] },
+  'banh-bong-lan-tra-xanh': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 2, milkType: 'dairy', flavorProfile: 'Bánh ngọt', hasCaffeine: true, flavorTags: ['bánh ngọt', 'trà xanh', 'ít ngọt'] },
+  'banh-mi-hoa-cuc-tra-xanh': { caffeineScore: 2, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 3, milkType: 'dairy', flavorProfile: 'Bánh ngọt', hasCaffeine: true, flavorTags: ['bánh mì', 'matcha', 'ít ngọt'] },
+  'hop-tra-non-tom': { caffeineScore: 4, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['trà khô', 'thái nguyên', 'quà biếu'] },
+  'hop-tra-sen-thuong-hang': { caffeineScore: 3, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['trà khô', 'trà sen', 'quà biếu'] },
+  'set-qua-tang-an-yen': { caffeineScore: 3, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà nguyên bản', hasCaffeine: true, flavorTags: ['quà tặng', 'trà mộc', 'ấm gốm'] },
+  'hop-bach-tra-mau-don': { caffeineScore: 2, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Thảo mộc', hasCaffeine: true, flavorTags: ['bạch trà', 'trà khô', 'thanh nhẹ'] },
+  'set-qua-tang-song-cham': { caffeineScore: 1, sweetnessLevel: 2, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Thảo mộc', hasCaffeine: false, flavorTags: ['quà tặng', 'thảo mộc', 'không caffeine'] },
+  'hu-dao-ngam-thao-moc': { caffeineScore: 1, sweetnessLevel: 4, sournessLevel: 3, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trái cây', hasCaffeine: false, flavorTags: ['trái cây', 'đào ngâm', 'mật ong'] },
+  'am-tra-gom-moc': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['trà cụ', 'gốm bát tràng'] },
+  'ly-giu-nhiet-dau': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['phụ kiện', 'sống xanh'] },
+  'tui-canvas-dau-eco': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['phụ kiện', 'sống xanh'] },
+  'voucher-e-gift-200k': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['quà tặng', 'voucher'] },
+  'choi-danh-matcha-chasen': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['trà cụ', 'matcha'] },
+  'tach-gom-men-ngoc-doi': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['trà cụ', 'gốm sứ'] },
+  'ong-hut-inox-eco': { caffeineScore: 1, sweetnessLevel: 1, sournessLevel: 1, creaminessLevel: 1, milkType: 'none', flavorProfile: 'Trà cụ', hasCaffeine: false, flavorTags: ['phụ kiện', 'sống xanh'] },
+};
+
+function enrichProduct(p: Product): Product {
+  const spec = EXPLICIT_PRODUCT_SPECS[p.id];
+  if (!spec) return p;
+  const attributes: ProductAttributes = p.attributes || {
+    strength: spec.caffeineScore,
+    sweetness: spec.sweetnessLevel,
+    flavorProfile: spec.flavorProfile,
+    hasCaffeine: spec.hasCaffeine,
+  };
+  return {
+    ...p,
+    caffeineScore: p.caffeineScore ?? spec.caffeineScore,
+    sweetnessLevel: p.sweetnessLevel ?? spec.sweetnessLevel,
+    sournessLevel: p.sournessLevel ?? spec.sournessLevel,
+    creaminessLevel: p.creaminessLevel ?? spec.creaminessLevel,
+    milkType: p.milkType ?? spec.milkType,
+    flavorTags: p.flavorTags ?? spec.flavorTags,
+    attributes,
+  };
+}
+
+export const PRODUCTS: Product[] = RAW_PRODUCTS.map(enrichProduct);
+
 export interface MarketBasketRule {
   id: string;
   triggerProductIds?: string[];
@@ -1706,6 +1800,7 @@ export const MARKET_BASKET_RULES: MarketBasketRule[] = [
 ];
 
 export const INITIAL_USER_PROFILE: UserProfile = {
+  id: 'cus-01',
   name: 'Nguyễn An Yên',
   phone: '0908123456',
   email: 'anyen.zen@gmail.com',
@@ -1723,6 +1818,13 @@ export const INITIAL_USER_PROFILE: UserProfile = {
     '#ThíchBánhNgọtThủCông',
     '#KhôngSữaBò',
   ],
+  tastePreferences: {
+    caffeineStrength: 2,
+    sweetness: 2,
+    sourness: 4,
+    milkType: 'plant',
+  },
+  onboardingCompleted: true,
   isSignedIn: false,
 };
 
@@ -1787,6 +1889,7 @@ export const INITIAL_CART_ITEMS: CartItem[] = [
 export const INITIAL_ORDERS: Order[] = [
   {
     id: '#DAU1024',
+    userId: 'cus-01',
     date: '14:25 - 12/10/2024',
     status: 'delivered',
     statusLabel: 'Đã giao thành công',
@@ -1820,6 +1923,7 @@ export const INITIAL_ORDERS: Order[] = [
   },
   {
     id: '#DAU0987',
+    userId: 'cus-01',
     date: '09:40 - 05/10/2024',
     status: 'cancelled',
     statusLabel: 'Đã hủy',

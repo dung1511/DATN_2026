@@ -41,6 +41,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '12/08/2025',
     favoriteDrink: 'Trà đào cam sả',
     tasteTags: ['#ÍtĐường', '#TràTráiCây', '#ThảoMộc'],
+    tastePreferences: { caffeineStrength: 2, sweetness: 2, sourness: 4, milkType: 'plant' },
   },
   {
     id: 'cus-02',
@@ -53,6 +54,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '04/06/2025',
     favoriteDrink: 'Cà phê phô mai',
     tasteTags: ['#CàPhê', '#ĐậmVị'],
+    tastePreferences: { caffeineStrength: 5, sweetness: 3, sourness: 1, milkType: 'dairy' },
   },
   {
     id: 'cus-03',
@@ -65,6 +67,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '19/09/2025',
     favoriteDrink: 'Matcha latte yến mạch',
     tasteTags: ['#Matcha', '#KhôngSữaBò', '#ÍtĐường'],
+    tastePreferences: { caffeineStrength: 3, sweetness: 2, sourness: 1, milkType: 'plant' },
   },
   {
     id: 'cus-04',
@@ -77,6 +80,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '02/11/2026',
     favoriteDrink: 'Cà Phê Cold Brew Cam Thảo',
     tasteTags: ['#CàPhê', '#ÍtĐường'],
+    tastePreferences: { caffeineStrength: 5, sweetness: 1, sourness: 2, milkType: 'none' },
   },
   {
     id: 'cus-05',
@@ -89,6 +93,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '22/07/2025',
     favoriteDrink: 'Cacao Nóng Mộc Đắk Lắk',
     tasteTags: ['#Cacao', '#ĐậmVị', '#ÍtĐường'],
+    tastePreferences: { caffeineStrength: 2, sweetness: 2, sourness: 1, milkType: 'plant' },
   },
   {
     id: 'cus-06',
@@ -101,6 +106,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '18/11/2026',
     favoriteDrink: 'Trà sen Bách Diệp',
     tasteTags: ['#ThảoMộc', '#KhôngCaffeine'],
+    tastePreferences: { caffeineStrength: 1, sweetness: 1, sourness: 1, milkType: 'none' },
   },
   {
     id: 'cus-07',
@@ -113,6 +119,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '10/10/2025',
     favoriteDrink: 'Trà Đào Hồng Vân Nam',
     tasteTags: ['#TràTráiCây', '#ÍtĐường'],
+    tastePreferences: { caffeineStrength: 3, sweetness: 2, sourness: 4, milkType: 'none' },
   },
   {
     id: 'cus-08',
@@ -125,6 +132,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     joinedDate: '05/09/2026',
     favoriteDrink: 'Trà Gạo Lứt Cúc Mật Ong',
     tasteTags: ['#KhôngCaffeine', '#ThảoMộc'],
+    tastePreferences: { caffeineStrength: 1, sweetness: 2, sourness: 1, milkType: 'none' },
   },
 ];
 
@@ -172,6 +180,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     // === HÔM NAY ===
     {
       id: '#DAU2041',
+      userId: 'cus-02',
       date: formatDateAtOffset(referenceDate, 0, 8, 15),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -191,6 +200,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2040',
+      userId: 'cus-01',
       date: formatDateAtOffset(referenceDate, 0, 9, 40),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -210,6 +220,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2039',
+      userId: 'cus-03',
       date: formatDateAtOffset(referenceDate, 0, 11, 10),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -229,6 +240,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2038',
+      userId: 'cus-05',
       date: formatDateAtOffset(referenceDate, 0, 14, 25),
       status: 'processing',
       statusLabel: 'Đang pha chế & Giao hàng',
@@ -250,6 +262,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     // === HÔM QUA ===
     {
       id: '#DAU2035',
+      userId: 'cus-02',
       date: formatDateAtOffset(referenceDate, -1, 8, 50),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -269,6 +282,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2034',
+      userId: 'cus-07',
       date: formatDateAtOffset(referenceDate, -1, 13, 15),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -288,6 +302,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2033',
+      userId: 'cus-06',
       date: formatDateAtOffset(referenceDate, -1, 16, 35),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -307,6 +322,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2032',
+      userId: 'cus-05',
       date: formatDateAtOffset(referenceDate, -1, 19, 20),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -328,6 +344,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     // === CÁC NGÀY TRƯỚC TRONG THÁNG NÀY ===
     {
       id: '#DAU2025',
+      userId: 'cus-01',
       date: formatDateAtOffset(referenceDate, earlierThisMonthOffset, 10, 10),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -347,6 +364,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2022',
+      userId: 'cus-04',
       date: formatDateAtOffset(referenceDate, earlierThisMonthOffset, 15, 45),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -366,6 +384,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU2018',
+      userId: 'cus-03',
       date: formatDateAtOffset(referenceDate, midThisMonthOffset, 14, 5),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -387,6 +406,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     // === THÁNG TRƯỚC ===
     {
       id: '#DAU1988',
+      userId: 'cus-01',
       date: formatDateAtOffset(referenceDate, 0, 9, 15, -1),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -406,6 +426,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU1974',
+      userId: 'cus-02',
       date: formatDateAtOffset(referenceDate, -4, 8, 30, -1),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -425,6 +446,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU1960',
+      userId: 'cus-07',
       date: formatDateAtOffset(referenceDate, -7, 15, 20, -1),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -444,6 +466,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU1945',
+      userId: 'cus-05',
       date: formatDateAtOffset(referenceDate, -10, 17, 50, -1),
       status: 'delivered',
       statusLabel: 'Đã giao thành công',
@@ -463,6 +486,7 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
     },
     {
       id: '#DAU1932',
+      userId: 'cus-09',
       date: formatDateAtOffset(referenceDate, -12, 11, 10, -1),
       status: 'cancelled',
       statusLabel: 'Đã hủy',
