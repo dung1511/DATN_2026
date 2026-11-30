@@ -40,6 +40,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '12/08/2025',
     favoriteDrink: 'Trà đào cam sả',
+    tasteTags: ['#ÍtĐường', '#TràTráiCây', '#ThảoMộc'],
   },
   {
     id: 'cus-02',
@@ -51,6 +52,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '04/06/2025',
     favoriteDrink: 'Cà phê phô mai',
+    tasteTags: ['#CàPhê', '#ĐậmVị'],
   },
   {
     id: 'cus-03',
@@ -62,6 +64,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '19/09/2025',
     favoriteDrink: 'Matcha latte yến mạch',
+    tasteTags: ['#Matcha', '#KhôngSữaBò', '#ÍtĐường'],
   },
   {
     id: 'cus-04',
@@ -73,6 +76,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '02/11/2026',
     favoriteDrink: 'Cà Phê Cold Brew Cam Thảo',
+    tasteTags: ['#CàPhê', '#ÍtĐường'],
   },
   {
     id: 'cus-05',
@@ -84,6 +88,7 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '22/07/2025',
     favoriteDrink: 'Cacao Nóng Mộc Đắk Lắk',
+    tasteTags: ['#Cacao', '#ĐậmVị', '#ÍtĐường'],
   },
   {
     id: 'cus-06',
@@ -91,10 +96,11 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     phone: '0945112233',
     email: 'giahuy.do@gmail.com',
     tier: 'Thành viên DAU Mới',
-    points: 85,
+    points: 120,
     status: 'active',
     joinedDate: '18/11/2026',
     favoriteDrink: 'Trà sen Bách Diệp',
+    tasteTags: ['#ThảoMộc', '#KhôngCaffeine'],
   },
   {
     id: 'cus-07',
@@ -106,6 +112,19 @@ export const INITIAL_MANAGED_CUSTOMERS: ManagedCustomerRecord[] = [
     status: 'active',
     joinedDate: '10/10/2025',
     favoriteDrink: 'Trà Đào Hồng Vân Nam',
+    tasteTags: ['#TràTráiCây', '#ÍtĐường'],
+  },
+  {
+    id: 'cus-08',
+    name: 'Bùi Thanh Tùng',
+    phone: '0903556677',
+    email: 'thanhtung.bui@gmail.com',
+    tier: 'Thành viên DAU Mới',
+    points: 45,
+    status: 'active',
+    joinedDate: '05/09/2026',
+    favoriteDrink: 'Trà Gạo Lứt Cúc Mật Ong',
+    tasteTags: ['#KhôngCaffeine', '#ThảoMộc'],
   },
 ];
 

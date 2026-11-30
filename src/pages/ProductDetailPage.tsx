@@ -1,11 +1,26 @@
-import React, { useState, useEffect } from 'react';
-import { Product, ProductReview, ScreenRoute } from '../types';
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  AlgorithmSettings,
+  InteractionAction,
+  InteractionSource,
+  Order,
+  Product,
+  ProductReview,
+  ScreenRoute,
+} from '../types';
 import { formatVnd, PRODUCTS } from '../data/dauData';
+import {
+  DEFAULT_ALGORITHM_SETTINGS,
+  getSimilarProductsByAlgorithm,
+} from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
 
 interface ProductDetailPageProps {
   product: Product;
+  products?: Product[];
+  allOrders?: Order[];
+  algorithmSettings?: AlgorithmSettings;
   wishlistIds: string[];
   reviews: ProductReview[];
   onToggleWishlist: (productId: string) => void;
@@ -25,11 +40,20 @@ interface ProductDetailPageProps {
   onNavigate: (route: ScreenRoute) => void;
   onAddReview: (productId: string, rating: number, comment: string, authorName: string) => void;
   onHelpfulReview: (productId: string, reviewId: string) => void;
+  onTrackInteraction?: (
+    productId: string,
+    action: InteractionAction,
+    source: InteractionSource,
+    isRecommended: boolean
+  ) => void;
   userName: string;
 }
 
 export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   product,
+  products,
+  allOrders = [],
+  algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
   wishlistIds,
   reviews,
   onToggleWishlist,
@@ -39,8 +63,10 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   onNavigate,
   onAddReview,
   onHelpfulReview,
+  onTrackInteraction,
   userName,
 }) => {
+  const catalog = products || PRODUCTS;
   const gallery = product.gallery && product.gallery.length > 0 ? product.gallery : [product.image];
   const [activeImage, setActiveImage] = useState(gallery[0]);
   const [zoomOpen, setZoomOpen] = useState(false);
@@ -61,6 +87,10 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     setSelectedSugar('50% đường');
     setQuantity(1);
     setZoomOpen(false);
+    onTrackInteraction?.(product.id, 'view', 'detail', false);
+    fetch(`/api/recommend/similar/${encodeURIComponent(product.id)}?limit=3`).catch(
+      () => undefined
+    );
   }, [product.id]);
 
   const isWishlisted = wishlistIds.includes(product.id);
@@ -68,13 +98,21 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const unitPrice = activeSizeObj ? activeSizeObj.price : product.basePrice;
 
   const pairingProducts = (product.pairings || ['banh-quy-bo-vani', 'banh-flan-cot-dua', 'hat-dieu-rang-cui-que'])
-    .map((id) => PRODUCTS.find((p) => p.id === id))
+    .map((id) => catalog.find((p) => p.id === id))
     .filter((p): p is Product => Boolean(p))
     .slice(0, 3);
 
-  const relatedProducts = PRODUCTS.filter(
-    (p) => p.id !== product.id && p.category === product.category
-  ).slice(0, 3);
+  const similarResults = useMemo(
+    () =>
+      getSimilarProductsByAlgorithm(
+        product,
+        catalog.filter((p) => !p.isOutOfStock),
+        allOrders,
+        algorithmSettings,
+        3
+      ),
+    [product, catalog, allOrders, algorithmSettings]
+  );
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -554,19 +592,33 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         </div>
       </section>
 
-      {/* Related Products */}
-      {relatedProducts.length > 0 && (
+      {/* Similar Products via Cosine Similarity + Collaborative Filtering */}
+      {similarResults.length > 0 && (
         <section className="space-y-6">
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-espresso">
-            Có thể bạn cũng thích
-          </h2>
+          <div>
+            <span className="font-editorial italic text-base text-terracotta">
+              Cosine Similarity &amp; Collaborative Filtering
+            </span>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-espresso mt-0.5">
+              Món tương tự hợp gu nhất
+            </h2>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {relatedProducts.map((p) => (
+            {similarResults.map((res) => (
               <ProductCard
-                key={p.id}
-                product={p}
-                onSelectProduct={onSelectProduct}
-                onQuickAdd={onQuickAdd}
+                key={res.product.id}
+                product={res.product}
+                dynamicTag={res.dynamicTag}
+                matchPercent={res.matchPercent}
+                reasonLine={res.reasonLine}
+                onSelectProduct={(pid) => {
+                  onTrackInteraction?.(pid, 'click', 'detail', true);
+                  onSelectProduct(pid);
+                }}
+                onQuickAdd={(prod) => {
+                  onTrackInteraction?.(prod.id, 'click', 'detail', true);
+                  onQuickAdd(prod);
+                }}
               />
             ))}
           </div>

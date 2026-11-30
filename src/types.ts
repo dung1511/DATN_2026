@@ -42,6 +42,23 @@ export interface ProductReview {
   isVerified: boolean;
 }
 
+export type FlavorProfile =
+  | 'Trái cây'
+  | 'Trà nguyên bản'
+  | 'Cà phê'
+  | 'Cacao & Matcha'
+  | 'Sữa hạt'
+  | 'Thảo mộc'
+  | 'Bánh ngọt'
+  | 'Trà cụ';
+
+export interface ProductAttributes {
+  strength: 1 | 2 | 3 | 4 | 5; // Độ đậm (1 = rất nhẹ, 5 = rất đậm)
+  sweetness: 1 | 2 | 3 | 4 | 5; // Độ ngọt (1 = không/ít ngọt, 5 = ngọt đậm)
+  flavorProfile: FlavorProfile; // Hương vị chính
+  hasCaffeine: boolean; // Caffeine: Có / Không
+}
+
 export interface Product {
   id: string;
   slug: string;
@@ -65,6 +82,7 @@ export interface Product {
   subCategory?: string;
   subCategories?: string[];
   caffeineLevel?: 'none' | 'low' | 'medium' | 'high';
+  attributes?: ProductAttributes;
   contextProfiles?: {
     times: ('morning' | 'noon' | 'afternoon' | 'evening')[];
     weathers: ('sunny' | 'rainy' | 'cool')[];
@@ -157,6 +175,8 @@ export interface UserProfile {
   role?: 'customer' | 'admin';
 }
 
+export type CustomerSegmentType = 'new_user' | 'loyal_user' | 'inactive_user';
+
 export interface ManagedCustomerRecord {
   id: string;
   name: string;
@@ -167,4 +187,40 @@ export interface ManagedCustomerRecord {
   status: 'active' | 'locked';
   joinedDate: string;
   favoriteDrink: string;
+  tasteTags?: string[];
+  segmentOverride?: CustomerSegmentType;
 }
+
+export interface AlgorithmSettings {
+  contentWeight: number; // 0-100
+  collabWeight: number; // 0-100
+  bestsellerWeight: number; // 0-100
+  homeModules: {
+    bestSeller: boolean;
+    newArrivals: boolean;
+    tasteMatch: boolean;
+    memberFavorites: boolean;
+    perfectCombo: boolean;
+  };
+}
+
+export type InteractionAction = 'view' | 'click' | 'add_to_cart' | 'purchase';
+
+export type InteractionSource =
+  | 'home_recommend'
+  | 'menu'
+  | 'for_you'
+  | 'side_cart'
+  | 'detail'
+  | 'search';
+
+export interface InteractionEvent {
+  id: string;
+  user_id: string;
+  product_id: string;
+  action: InteractionAction;
+  source: InteractionSource;
+  is_recommended: boolean;
+  timestamp: string;
+}
+

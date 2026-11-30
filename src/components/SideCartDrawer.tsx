@@ -2,11 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CartItem, Product } from '../types';
 import { formatVnd, FREESHIP_THRESHOLD, PRODUCTS } from '../data/dauData';
-import { getCrossSellSuggestions } from '../utils/crossSell';
+import {
+  getCrossSellSuggestions,
+  getTimeOfDayContext,
+  resolveTimeSlotFromDate,
+  TIME_SLOT_CONFIGS,
+  TimeSlotKey,
+} from '../utils/crossSell';
 import { SafeImage } from './SafeImage';
 
 interface SideCartDrawerProps {
   open: boolean;
+  products?: Product[];
   cart: CartItem[];
   lastAddedProduct: Product | null;
   lastAddedNote?: string | null;
@@ -21,6 +28,7 @@ interface SideCartDrawerProps {
 
 export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
   open,
+  products,
   cart,
   lastAddedProduct,
   lastAddedNote,
@@ -32,7 +40,10 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
   onViewCart,
   onCheckoutNow,
 }) => {
+  const catalogProducts = products && products.length > 0 ? products : PRODUCTS;
   const [justQuickAddedIds, setJustQuickAddedIds] = useState<Record<string, boolean>>({});
+  const [timeSlotMode, setTimeSlotMode] = useState<'auto' | TimeSlotKey>('auto');
+  const [isAnalyzingSuggestions, setIsAnalyzingSuggestions] = useState<boolean>(false);
 
   useEffect(() => {
     if (!open) return;
@@ -45,7 +56,23 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
 
   useEffect(() => {
     setJustQuickAddedIds({});
+    if (open) {
+      setTimeSlotMode('auto');
+    }
   }, [lastAddedProduct?.id, open]);
+
+  // Trạng thái đang tải (skeleton) khi phân tích khung giờ thực & sản phẩm vừa thêm
+  useEffect(() => {
+    if (!open) {
+      setIsAnalyzingSuggestions(false);
+      return;
+    }
+    setIsAnalyzingSuggestions(true);
+    const timer = window.setTimeout(() => {
+      setIsAnalyzingSuggestions(false);
+    }, 420);
+    return () => window.clearTimeout(timer);
+  }, [open, lastAddedProduct?.id, timeSlotMode]);
 
   const totalQuantity = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
@@ -60,18 +87,32 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
   const remainingFreeship = Math.max(0, FREESHIP_THRESHOLD - subtotal);
   const freeshipPct = Math.min(100, Math.round((subtotal / FREESHIP_THRESHOLD) * 100));
 
-  // Xác định sản phẩm neo để tính Cross-sell (ưu tiên món vừa thêm, nếu không có lấy món đầu giỏ)
+  // Xác định khung giờ hiện tại (hoặc khung giờ người dùng chọn xem thử)
+  const resolvedSlot: TimeSlotKey = useMemo(() => {
+    if (timeSlotMode !== 'auto') return timeSlotMode;
+    return resolveTimeSlotFromDate(new Date());
+  }, [timeSlotMode, open]);
+
+  const timeContext = useMemo(
+    () => getTimeOfDayContext(resolvedSlot),
+    [resolvedSlot]
+  );
+
+  // Xác định sản phẩm neo để tính Cross-sell (ưu tiên món vừa thêm, nếu không có lấy món cuối giỏ; nếu giỏ trống trả null để gợi ý thuần theo khung giờ)
   const anchorProduct = useMemo(() => {
     if (lastAddedProduct) return lastAddedProduct;
     if (cart.length > 0) {
-      return PRODUCTS.find((p) => p.id === cart[cart.length - 1].productId) || PRODUCTS[0];
+      return catalogProducts.find((p) => p.id === cart[cart.length - 1].productId) || null;
     }
-    return PRODUCTS[0];
-  }, [lastAddedProduct, cart]);
+    return null;
+  }, [lastAddedProduct, cart, catalogProducts]);
 
   const crossSellSuggestions = useMemo(
-    () => getCrossSellSuggestions(anchorProduct, cart, PRODUCTS, 3),
-    [anchorProduct, cart]
+    () =>
+      getCrossSellSuggestions(anchorProduct, cart, catalogProducts, 3, {
+        timeSlot: resolvedSlot,
+      }),
+    [anchorProduct, cart, catalogProducts, resolvedSlot]
   );
 
   const handleQuickAddSuggested = (product: Product) => {
@@ -187,77 +228,176 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                 </div>
               </div>
 
-              {/* PHẦN GIỮA: Gợi ý mua kèm (Cross-sell) */}
-              {crossSellSuggestions.length > 0 && (
+              {/* PHẦN GIỮA: Gợi ý mua kèm cá nhân hóa theo khung giờ (Cross-sell) */}
+              {(isAnalyzingSuggestions || crossSellSuggestions.length > 0) && (
                 <div className="space-y-3 pt-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[18px] text-[#7FA882]">
-                        auto_awesome
-                      </span>
-                      <h3 className="font-display text-sm font-bold text-espresso">
-                        Khách mua món này thường thích kèm...
-                      </h3>
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <span className="w-7 h-7 rounded-xl bg-[#7FA882]/20 text-[#2c4c35] flex items-center justify-center shrink-0 mt-0.5">
+                          <span
+                            className={`material-symbols-outlined text-[16px] ${
+                              isAnalyzingSuggestions ? 'animate-spin' : ''
+                            }`}
+                          >
+                            {isAnalyzingSuggestions ? 'progress_activity' : timeContext.icon}
+                          </span>
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="font-display text-sm font-bold text-espresso leading-snug">
+                            {isAnalyzingSuggestions
+                              ? 'Đang phân tích gợi ý phù hợp...'
+                              : timeContext.headline}
+                          </h3>
+                          <p className="text-[11px] text-on-surface-variant leading-snug mt-0.5">
+                            {isAnalyzingSuggestions
+                              ? `Đối chiếu khung giờ ${timeContext.label.toLowerCase()} & món trong giỏ`
+                              : anchorProduct
+                              ? `Hợp kèm ${anchorProduct.name} · ${timeContext.timeRangeLabel}`
+                              : timeContext.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Thanh chuyển đổi khung giờ trong ngày (mặc định Tự động theo giờ thực) */}
+                    <div
+                      role="tablist"
+                      aria-label="Khung giờ gợi ý món"
+                      className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-[#FBF9F5] border border-outline-variant/40"
+                    >
+                      {(
+                        [
+                          { id: 'auto', label: 'Tự động' },
+                          { id: 'morning', label: 'Sáng' },
+                          { id: 'noon', label: 'Trưa' },
+                          { id: 'afternoon', label: 'Chiều' },
+                          { id: 'evening', label: 'Tối' },
+                        ] as const
+                      ).map((tab) => {
+                        const isActive =
+                          tab.id === 'auto'
+                            ? timeSlotMode === 'auto'
+                            : timeSlotMode === tab.id;
+                        const tooltipText =
+                          tab.id === 'auto'
+                            ? `Theo giờ hiện tại (${TIME_SLOT_CONFIGS[resolveTimeSlotFromDate()].label})`
+                            : `${TIME_SLOT_CONFIGS[tab.id].label} (${TIME_SLOT_CONFIGS[tab.id].timeRangeLabel})`;
+
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            title={tooltipText}
+                            onClick={() => setTimeSlotMode(tab.id)}
+                            className={`py-1 px-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer truncate ${
+                              isActive
+                                ? 'bg-[#7FA882] text-[#132216] shadow-xs'
+                                : 'text-on-surface-variant hover:text-espresso'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
-                  <div className="space-y-2.5">
-                    {crossSellSuggestions.map(({ product, reason }) => {
-                      const isJustAdded = Boolean(justQuickAddedIds[product.id]);
-                      return (
+                  {isAnalyzingSuggestions ? (
+                    <div
+                      role="status"
+                      aria-busy="true"
+                      aria-label="Đang phân tích gợi ý món ăn theo thời gian thực"
+                      className="space-y-2.5"
+                    >
+                      {[0, 1, 2].map((skeletonIdx) => (
                         <div
-                          key={product.id}
-                          className="rounded-2xl border border-outline-variant/45 bg-[#FBF9F5]/75 hover:bg-[#FBF9F5] hover:border-[#7FA882]/60 p-2.5 flex items-center gap-3 transition-all"
+                          key={skeletonIdx}
+                          className="rounded-2xl border border-outline-variant/40 bg-[#FBF9F5]/90 p-2.5 flex items-center gap-3 animate-pulse"
                         >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              onSelectProduct(product.id);
-                            }}
-                            className="w-14 h-14 rounded-xl overflow-hidden bg-surface-container shrink-0 cursor-pointer"
+                          <div className="w-14 h-14 rounded-xl bg-[#EAE2D3] shrink-0" />
+                          <div className="flex-1 min-w-0 space-y-2">
+                            <div className="h-3.5 w-3/4 rounded-md bg-[#EAE2D3]" />
+                            <div className="flex items-center gap-1.5">
+                              <div className="h-3.5 w-14 rounded-md bg-[#7FA882]/25 shrink-0" />
+                              <div className="h-3 w-2/3 rounded-md bg-[#EAE2D3]/80" />
+                            </div>
+                            <div className="h-3 w-16 rounded-md bg-[#EAE2D3]" />
+                          </div>
+                          <div className="h-7 w-[86px] rounded-xl bg-[#EAE2D3]/80 shrink-0" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {crossSellSuggestions.map(({ product, reason, timeBadge }) => {
+                        const isJustAdded = Boolean(justQuickAddedIds[product.id]);
+                        return (
+                          <div
+                            key={product.id}
+                            className="rounded-2xl border border-outline-variant/45 bg-[#FBF9F5]/75 hover:bg-[#FBF9F5] hover:border-[#7FA882]/60 p-2.5 flex items-center gap-3 transition-all"
                           >
-                            <SafeImage
-                              src={product.image}
-                              alt={product.name}
-                              className="w-full h-full object-cover"
-                            />
-                          </button>
-
-                          <div className="flex-1 min-w-0">
                             <button
                               type="button"
                               onClick={() => {
                                 onClose();
                                 onSelectProduct(product.id);
                               }}
-                              className="text-left font-display text-xs sm:text-sm font-bold text-espresso hover:text-primary truncate block w-full cursor-pointer"
+                              className="w-14 h-14 rounded-xl overflow-hidden bg-surface-container shrink-0 cursor-pointer"
                             >
-                              {product.name}
+                              <SafeImage
+                                src={product.image}
+                                alt={product.name}
+                                className="w-full h-full object-cover"
+                              />
                             </button>
-                            <p className="text-[11px] text-secondary truncate mt-0.5">
-                              {reason}
-                            </p>
-                            <p className="font-mono-num text-xs font-bold text-[#2c4c35] mt-0.5">
-                              {formatVnd(product.basePrice)}
-                            </p>
-                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleQuickAddSuggested(product)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
-                              isJustAdded
-                                ? 'bg-[#7FA882] text-[#132216]'
-                                : 'border border-[#7FA882] text-[#2c4c35] bg-white hover:bg-[#7FA882] hover:text-[#132216]'
-                            }`}
-                          >
-                            {isJustAdded ? '✓ Đã thêm' : '+ Thêm nhanh'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    onSelectProduct(product.id);
+                                  }}
+                                  className="text-left font-display text-xs sm:text-sm font-bold text-espresso hover:text-primary truncate cursor-pointer"
+                                >
+                                  {product.name}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                {timeBadge && (
+                                  <span className="px-1.5 py-0.5 rounded-md bg-[#7FA882]/20 text-[#2c4c35] text-[10px] font-bold shrink-0">
+                                    {timeBadge}
+                                  </span>
+                                )}
+                                <p className="text-[11px] text-secondary truncate">
+                                  {reason}
+                                </p>
+                              </div>
+                              <p className="font-mono-num text-xs font-bold text-[#2c4c35] mt-0.5">
+                                {formatVnd(product.basePrice)}
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleQuickAddSuggested(product)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                                isJustAdded
+                                  ? 'bg-[#7FA882] text-[#132216]'
+                                  : 'border border-[#7FA882] text-[#2c4c35] bg-white hover:bg-[#7FA882] hover:text-[#132216]'
+                              }`}
+                            >
+                              {isJustAdded ? '✓ Đã thêm' : '+ Thêm nhanh'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 

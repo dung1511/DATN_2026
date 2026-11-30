@@ -1,12 +1,27 @@
 import React, { useMemo, useState, useEffect } from 'react';
-import { Order, Product, ProductCategory, ScreenRoute, UserProfile } from '../types';
+import {
+  AlgorithmSettings,
+  InteractionAction,
+  InteractionSource,
+  Order,
+  Product,
+  ProductCategory,
+  ScreenRoute,
+  UserProfile,
+} from '../types';
 import { formatVnd, HERO_VISUAL_URL, PRODUCTS, STORY_IMAGES } from '../data/dauData';
+import {
+  DEFAULT_ALGORITHM_SETTINGS,
+  rankProductsForUser,
+} from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 
 interface HomePageProps {
   products?: Product[];
   user: UserProfile;
   orders: Order[];
+  allOrders?: Order[];
+  algorithmSettings?: AlgorithmSettings;
   onNavigate: (route: ScreenRoute) => void;
   onNavigateMenuCategory: (cat: 'all' | ProductCategory) => void;
   onSelectProduct: (productId: string) => void;
@@ -23,6 +38,12 @@ interface HomePageProps {
   onAddPerfectCombo: (drink: Product, pastry: Product, bundlePrice: number) => void;
   onQuickAdd: (product: Product) => void;
   onOpenAuth: () => void;
+  onTrackInteraction?: (
+    productId: string,
+    action: InteractionAction,
+    source: InteractionSource,
+    isRecommended: boolean
+  ) => void;
 }
 
 const TEA_BAR_BG_URL =
@@ -70,6 +91,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   products,
   user,
   orders,
+  allOrders = [],
+  algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
   onNavigate,
   onNavigateMenuCategory,
   onSelectProduct,
@@ -77,6 +100,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onAddPerfectCombo,
   onQuickAdd,
   onOpenAuth,
+  onTrackInteraction,
 }) => {
   const activeProducts = useMemo(
     () => (products || PRODUCTS).filter((p) => !p.isOutOfStock),
@@ -84,23 +108,44 @@ export const HomePage: React.FC<HomePageProps> = ({
   );
   const [activeSection, setActiveSection] = useState<string>('hero-section');
   const shortName = user.name.split(' ').slice(-2).join(' ');
+  const homeModules = algorithmSettings.homeModules;
+
+  useEffect(() => {
+    const uid = user.isSignedIn ? user.phone : 'guest';
+    const tagsParam = encodeURIComponent(user.tasteTags.join(','));
+    fetch(`/api/recommend/home?userId=${encodeURIComponent(uid)}&tags=${tagsParam}`).catch(
+      () => undefined
+    );
+  }, [user.isSignedIn, user.phone, user.tasteTags, algorithmSettings]);
 
   const sectionIndicators = useMemo(
     () =>
       user.isSignedIn
         ? [
             { id: 'hero-section', label: 'Chào bạn' },
-            { id: 'member-favorites-section', label: 'Món quen' },
-            { id: 'member-taste-section', label: 'Khẩu vị' },
-            { id: 'member-combo-section', label: 'Combo' },
+            ...(homeModules.memberFavorites
+              ? [{ id: 'member-favorites-section', label: 'Món quen' }]
+              : []),
+            ...(homeModules.tasteMatch
+              ? [{ id: 'member-taste-section', label: 'Khẩu vị' }]
+              : []),
+            ...(homeModules.perfectCombo
+              ? [{ id: 'member-combo-section', label: 'Combo' }]
+              : []),
           ]
         : [
             { id: 'hero-section', label: 'Mở đầu' },
-            { id: 'guest-bestseller-section', label: 'Bán chạy' },
-            { id: 'guest-new-section', label: 'Món mới' },
-            { id: 'guest-explore-section', label: 'Khám phá' },
+            ...(homeModules.bestSeller
+              ? [{ id: 'guest-bestseller-section', label: 'Bán chạy' }]
+              : []),
+            ...(homeModules.newArrivals
+              ? [{ id: 'guest-new-section', label: 'Món mới' }]
+              : []),
+            ...(homeModules.tasteMatch
+              ? [{ id: 'guest-explore-section', label: 'Khám phá' }]
+              : []),
           ],
-    [user.isSignedIn]
+    [user.isSignedIn, homeModules]
   );
 
   useEffect(() => {
@@ -224,33 +269,28 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const memberTasteRecommendations = useMemo(() => {
     const purchasedIds = new Set(purchasedMap.keys());
-    const userTagsNorm = user.tasteTags.map((t) =>
-      t.replace('#', '').toLowerCase()
+    const ranked = rankProductsForUser(
+      activeProducts,
+      user,
+      orders,
+      allOrders.length > 0 ? allOrders : orders,
+      algorithmSettings
     );
 
-    const candidates = activeProducts.filter(
-      (p) =>
-        !purchasedIds.has(p.id) &&
-        (p.category === 'drinks' || p.category === 'pastries')
-    ).map((product) => {
-      const pTagsNorm = product.tags.join(' ').toLowerCase().replace(/\s+/g, '');
-      let score = product.tasteMatch || 85;
-      userTagsNorm.forEach((ut) => {
-        if (ut === 'ítđường' && pTagsNorm.includes('ítngọt')) score += 6;
-        else if (ut === 'khôngsữabò' && pTagsNorm.includes('thuầnchay')) score += 6;
-        else if (pTagsNorm.includes(ut)) score += 6;
-      });
-      if (product.isNewArrival) score += 3;
-      return {
-        product,
-        score,
-        reason: getTasteReason(product, user.tasteTags),
-      };
-    });
-
-    candidates.sort((a, b) => b.score - a.score);
-    return candidates.slice(0, 4);
-  }, [activeProducts, purchasedMap, user.tasteTags]);
+    return ranked
+      .filter(
+        (r) =>
+          !purchasedIds.has(r.product.id) &&
+          (r.product.category === 'drinks' || r.product.category === 'pastries')
+      )
+      .slice(0, 4)
+      .map((r) => ({
+        product: r.product,
+        score: r.matchPercent,
+        dynamicTag: r.dynamicTag || 'Hợp gu bạn',
+        reason: getTasteReason(r.product, user.tasteTags) || r.reasonLine,
+      }));
+  }, [activeProducts, purchasedMap, user, orders, allOrders, algorithmSettings]);
 
   const memberPerfectCombo = useMemo(() => {
     const topDrink =
@@ -482,6 +522,7 @@ export const HomePage: React.FC<HomePageProps> = ({
          * ================================================================= */
         <>
           {/* KHỐI 1 (GUEST): BEST-SELLER ĐƯỢC YÊU THÍCH NHẤT (4 sản phẩm) */}
+          {homeModules.bestSeller && (
           <section
             id="guest-bestseller-section"
             className="w-full bg-zen-beige text-on-surface py-16 sm:py-20 scroll-mt-20"
@@ -566,8 +607,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           {/* KHỐI 2 (GUEST): MÓN MỚI LÊN KỆ (4 sản phẩm mới ra mắt) */}
+          {homeModules.newArrivals && (
           <section
             id="guest-new-section"
             className="relative w-full bg-forest-deep text-[#f4efe4] py-16 sm:py-20 overflow-hidden scroll-mt-20"
@@ -651,8 +694,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           {/* KHỐI 3 (GUEST): KHÁM PHÁ ĐA DẠNG HƯƠNG VỊ + CTA ĐĂNG NHẬP */}
+          {homeModules.tasteMatch && (
           <section
             id="guest-explore-section"
             className="w-full bg-surface-container-low text-on-surface py-16 sm:py-20 scroll-mt-20"
@@ -743,6 +788,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
         </>
       ) : (
         /* =================================================================
@@ -750,6 +796,7 @@ export const HomePage: React.FC<HomePageProps> = ({
          * ================================================================= */
         <>
           {/* KHỐI 1 (MEMBER): MÓN QUEN YÊU THÍCH CỦA BẠN (Top 3 tần suất mua lại) */}
+          {homeModules.memberFavorites && (
           <section
             id="member-favorites-section"
             className="w-full bg-zen-beige text-on-surface py-16 sm:py-20 scroll-mt-20"
@@ -845,8 +892,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           {/* KHỐI 2 (MEMBER): KHUYẾN NGHỊ DỰA TRÊN KHẨU VỊ (Món cùng gu chưa từng mua) */}
+          {homeModules.tasteMatch && (
           <section
             id="member-taste-section"
             className="w-full bg-surface-container text-on-surface py-16 sm:py-20 scroll-mt-20"
@@ -861,7 +910,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     Khuyến nghị dựa trên khẩu vị
                   </h2>
                   <p className="text-sm text-on-surface-variant leading-relaxed">
-                    Chọn lọc những món thuộc cùng nhóm vị giác bạn yêu thích nhưng bạn chưa từng đặt trước đây.
+                    Chọn lọc theo thuật toán lai ghép ({algorithmSettings.contentWeight}% Content-based · {algorithmSettings.collabWeight}% Collaborative · {algorithmSettings.bestsellerWeight}% Bestseller).
                   </p>
                 </div>
 
@@ -875,10 +924,13 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                {memberTasteRecommendations.map(({ product, reason }) => (
+                {memberTasteRecommendations.map(({ product, score, dynamicTag, reason }) => (
                   <article
                     key={product.id}
-                    onClick={() => onSelectProduct(product.id)}
+                    onClick={() => {
+                      onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                      onSelectProduct(product.id);
+                    }}
                     className="group bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex flex-col justify-between cursor-pointer"
                   >
                     <div>
@@ -888,6 +940,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                           alt={product.name}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                         />
+                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#2C4C35]/90 text-white text-[11px] font-semibold font-mono-num">
+                          {dynamicTag} · {score}%
+                        </span>
                       </div>
 
                       <p className="text-xs font-semibold text-terracotta mb-1">
@@ -909,6 +964,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
                           onQuickAdd(product);
                         }}
                         className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -922,8 +978,10 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
 
           {/* KHỐI 3 (MEMBER): COMBO HOÀN HẢO (1 Đồ uống + 1 Bánh theo thói quen) */}
+          {homeModules.perfectCombo && (
           <section
             id="member-combo-section"
             className="w-full bg-surface-container-low text-on-surface py-16 sm:py-20 scroll-mt-20"
@@ -996,6 +1054,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
           </section>
+          )}
         </>
       )}
 

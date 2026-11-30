@@ -1,16 +1,39 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Product, ProductCategory } from '../types';
-import { PRODUCTS, STORY_IMAGES } from '../data/dauData';
+import {
+  AlgorithmSettings,
+  InteractionAction,
+  InteractionSource,
+  Order,
+  Product,
+  ProductCategory,
+  UserProfile,
+} from '../types';
+import { INITIAL_USER_PROFILE, PRODUCTS, STORY_IMAGES } from '../data/dauData';
 import { sortMenuProducts } from '../utils/crossSell';
+import {
+  DEFAULT_ALGORITHM_SETTINGS,
+  RankedProductResult,
+  rankProductsForUser,
+} from '../utils/recommendationEngine';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
 
 interface MenuPageProps {
   products?: Product[];
+  user?: UserProfile;
+  orders?: Order[];
+  allOrders?: Order[];
+  algorithmSettings?: AlgorithmSettings;
   initialCategory?: 'all' | ProductCategory;
   onCategoryChange?: (cat: 'all' | ProductCategory) => void;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
+  onTrackInteraction?: (
+    productId: string,
+    action: InteractionAction,
+    source: InteractionSource,
+    isRecommended: boolean
+  ) => void;
 }
 
 function normalizeText(str: string) {
@@ -60,10 +83,15 @@ function matchesTasteTag(p: Product, tagFilter: string): boolean {
 
 export const MenuPage: React.FC<MenuPageProps> = ({
   products,
+  user = INITIAL_USER_PROFILE,
+  orders = [],
+  allOrders = [],
+  algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
   initialCategory = 'all',
   onCategoryChange,
   onSelectProduct,
   onQuickAdd,
+  onTrackInteraction,
 }) => {
   const activeProducts = useMemo(
     () => (products || PRODUCTS).filter((p) => !p.isOutOfStock),
@@ -74,7 +102,9 @@ export const MenuPage: React.FC<MenuPageProps> = ({
   const [subCategory, setSubCategory] = useState<string>('Tất cả');
   const [tagFilter, setTagFilter] = useState<string>('Tất cả');
   const [searchTerm, setSearchTerm] = useState('');
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'rating'>('featured');
+  const [sortBy, setSortBy] = useState<
+    'recommended' | 'featured' | 'price-asc' | 'price-desc' | 'rating'
+  >('recommended');
   const [groupedView, setGroupedView] = useState<boolean>(false);
 
   useEffect(() => {
@@ -137,6 +167,19 @@ export const MenuPage: React.FC<MenuPageProps> = ({
     'Đậm vị',
   ];
 
+  const rankedResultsMap = useMemo(() => {
+    const ranked = rankProductsForUser(
+      activeProducts,
+      user,
+      orders,
+      allOrders.length > 0 ? allOrders : orders,
+      algorithmSettings
+    );
+    const map = new Map<string, RankedProductResult>();
+    ranked.forEach((r) => map.set(r.product.id, r));
+    return map;
+  }, [activeProducts, user, orders, allOrders, algorithmSettings]);
+
   const filteredProducts = useMemo(() => {
     const q = normalizeText(searchTerm.trim());
     const filtered = activeProducts.filter((p) => {
@@ -152,15 +195,34 @@ export const MenuPage: React.FC<MenuPageProps> = ({
       return true;
     });
 
+    if (sortBy === 'recommended') {
+      return [...filtered].sort((a, b) => {
+        const scoreA = rankedResultsMap.get(a.id)?.hybridScore ?? 0;
+        const scoreB = rankedResultsMap.get(b.id)?.hybridScore ?? 0;
+        return scoreB - scoreA;
+      });
+    }
+
     return sortMenuProducts(filtered, sortBy);
-  }, [activeProducts, category, subCategory, tagFilter, searchTerm, sortBy]);
+  }, [activeProducts, category, subCategory, tagFilter, searchTerm, sortBy, rankedResultsMap]);
+
+  const handleSelectWithTracking = (productId: string) => {
+    const r = rankedResultsMap.get(productId);
+    onTrackInteraction?.(productId, 'click', 'menu', Boolean(r?.dynamicTag));
+    onSelectProduct(productId);
+  };
+
+  const handleQuickAddWithTracking = (product: Product) => {
+    const r = rankedResultsMap.get(product.id);
+    onTrackInteraction?.(product.id, 'click', 'menu', Boolean(r?.dynamicTag));
+    onQuickAdd(product);
+  };
 
   const showSectionHeaders =
     category === 'all' &&
     subCategory === 'Tất cả' &&
     tagFilter === 'Tất cả' &&
     !searchTerm.trim() &&
-    sortBy === 'featured' &&
     groupedView;
 
   const groupedSections: { id: ProductCategory; kicker: string; title: string; subtitle: string }[] = [
@@ -232,11 +294,19 @@ export const MenuPage: React.FC<MenuPageProps> = ({
             <select
               value={sortBy}
               onChange={(e) =>
-                setSortBy(e.target.value as 'featured' | 'price-asc' | 'price-desc' | 'rating')
+                setSortBy(
+                  e.target.value as
+                    | 'recommended'
+                    | 'featured'
+                    | 'price-asc'
+                    | 'price-desc'
+                    | 'rating'
+                )
               }
               className="px-4 py-3 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-sm font-medium text-[#faf5ea] focus:outline-none focus:border-[#d69b5c] cursor-pointer [&>option]:text-espresso"
             >
-              <option value="featured">Sắp xếp thông minh (Bán chạy → Mới)</option>
+              <option value="recommended">Phù hợp gu của bạn (Ưu tiên hàng đầu)</option>
+              <option value="featured">Bán chạy → Món mới lên kệ</option>
               <option value="rating">Đánh giá cao nhất</option>
               <option value="price-asc">Giá: Thấp đến Cao</option>
               <option value="price-desc">Giá: Cao đến Thấp</option>
@@ -385,14 +455,20 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-                    {items.map((product) => (
-                      <ProductCard
-                        key={product.id}
-                        product={product}
-                        onSelectProduct={onSelectProduct}
-                        onQuickAdd={onQuickAdd}
-                      />
-                    ))}
+                    {items.map((product) => {
+                      const rank = rankedResultsMap.get(product.id);
+                      return (
+                        <ProductCard
+                          key={product.id}
+                          product={product}
+                          dynamicTag={rank?.dynamicTag}
+                          matchPercent={rank?.matchPercent}
+                          reasonLine={sortBy === 'recommended' ? rank?.reasonLine : undefined}
+                          onSelectProduct={handleSelectWithTracking}
+                          onQuickAdd={handleQuickAddWithTracking}
+                        />
+                      );
+                    })}
                   </div>
                 </section>
               );
@@ -410,7 +486,19 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                     </span>
                   )}
                 </p>
-                {sortBy === 'featured' && (
+                {sortBy === 'recommended' ? (
+                  <div className="hidden sm:flex items-center gap-2 text-[11px] text-on-surface-variant">
+                    <span className="px-2 py-0.5 rounded-md bg-[#2C4C35] text-white font-semibold">
+                      Hợp gu bạn ({algorithmSettings.contentWeight}% Content)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-espresso text-[#e6c69f] font-semibold">
+                      Món quen ({algorithmSettings.collabWeight}% Collab)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-[#7FA882]/30 text-[#132216] font-semibold">
+                      Món mới nên thử
+                    </span>
+                  </div>
+                ) : sortBy === 'featured' ? (
                   <div className="hidden sm:flex items-center gap-2 text-[11px] text-on-surface-variant">
                     <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-[#D6453A] to-[#E59335] text-white font-semibold">
                       1. 🔥 Bán chạy nhất
@@ -424,7 +512,7 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                       3. Danh mục &amp; A–Z
                     </span>
                   </div>
-                )}
+                ) : null}
               </div>
               {(category !== 'all' || subCategory !== 'Tất cả' || tagFilter !== 'Tất cả' || searchTerm.trim()) && (
                 <button
@@ -442,14 +530,20 @@ export const MenuPage: React.FC<MenuPageProps> = ({
               )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-              {filteredProducts.map((product) => (
-                <ProductCard
-                  key={product.id}
-                  product={product}
-                  onSelectProduct={onSelectProduct}
-                  onQuickAdd={onQuickAdd}
-                />
-              ))}
+              {filteredProducts.map((product) => {
+                const rank = rankedResultsMap.get(product.id);
+                return (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    dynamicTag={rank?.dynamicTag}
+                    matchPercent={rank?.matchPercent}
+                    reasonLine={sortBy === 'recommended' ? rank?.reasonLine : undefined}
+                    onSelectProduct={handleSelectWithTracking}
+                    onQuickAdd={handleQuickAddWithTracking}
+                  />
+                );
+              })}
             </div>
           </div>
         )}

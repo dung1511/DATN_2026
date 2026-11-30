@@ -1,9 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
+  AlgorithmSettings,
+  CustomerSegmentType,
+  FlavorProfile,
+  InteractionEvent,
   ManagedCustomerRecord,
   Order,
   OrderStatus,
   Product,
+  ProductAttributes,
   ProductCategory,
   ScreenRoute,
   UserProfile,
@@ -14,10 +19,24 @@ import {
   filterOrdersByPeriod,
   normalizePhoneDigits,
 } from '../data/adminConfig';
-import { formatVnd, PRODUCTS as DEFAULT_PRODUCTS } from '../data/dauData';
+import { formatVnd, INITIAL_USER_PROFILE, PRODUCTS as DEFAULT_PRODUCTS } from '../data/dauData';
+import {
+  classifyCustomerSegment,
+  computeRecommendationAnalytics,
+  DEFAULT_ALGORITHM_SETTINGS,
+  FLAVOR_PROFILES,
+  getProductAttributes,
+  rankProductsForUser,
+} from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 
-type AdminTab = 'overview' | 'products' | 'customers' | 'orders';
+type AdminTab =
+  | 'overview'
+  | 'recommend_analytics'
+  | 'algorithm'
+  | 'products'
+  | 'customers'
+  | 'orders';
 type ProductRankBy = 'revenue' | 'quantity' | 'reorder';
 
 interface AdminPageProps {
@@ -25,6 +44,9 @@ interface AdminPageProps {
   products: Product[];
   allOrders: Order[];
   customers: ManagedCustomerRecord[];
+  algorithmSettings?: AlgorithmSettings;
+  interactions?: InteractionEvent[];
+  onUpdateAlgorithmSettings?: (next: AlgorithmSettings) => void;
   onAddProduct: (product: Product) => void;
   onUpdateProduct: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
@@ -71,6 +93,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   products,
   allOrders,
   customers,
+  algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
+  interactions = [],
+  onUpdateAlgorithmSettings,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -90,11 +115,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | ProductCategory>('all');
   const [productRankBy, setProductRankBy] = useState<ProductRankBy>('revenue');
 
+  // Algorithm Draft State
+  const [algoDraft, setAlgoDraft] = useState<AlgorithmSettings>(algorithmSettings);
+  const [simCustomerPhone, setSimCustomerPhone] = useState<string>(
+    customers[0]?.phone || '0908123456'
+  );
+
+  useEffect(() => {
+    setAlgoDraft(algorithmSettings);
+  }, [algorithmSettings]);
+
   // Product Management State
   const [productSearch, setProductSearch] = useState('');
   const [productCatTab, setProductCatTab] = useState<'all' | ProductCategory>('all');
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [attrError, setAttrError] = useState<string | null>(null);
   const [prodForm, setProdForm] = useState<{
     name: string;
     basePrice: string;
@@ -106,6 +142,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     image: string;
     isBestSeller: boolean;
     isNewArrival: boolean;
+    strength: '' | 1 | 2 | 3 | 4 | 5;
+    sweetness: '' | 1 | 2 | 3 | 4 | 5;
+    flavorProfile: '' | FlavorProfile;
+    hasCaffeine: '' | 'yes' | 'no';
   }>({
     name: '',
     basePrice: '55000',
@@ -117,12 +157,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     image: DEFAULT_PRODUCTS[0].image,
     isBestSeller: false,
     isNewArrival: true,
+    strength: 3,
+    sweetness: 2,
+    flavorProfile: 'Trái cây',
+    hasCaffeine: 'yes',
   });
 
   // Customer Management State
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerSegment, setCustomerSegment] = useState<
-    'all' | 'returning' | 'one_time' | 'locked'
+    'all' | CustomerSegmentType | 'locked'
   >('all');
   const [inspectingCustomerPhone, setInspectingCustomerPhone] = useState<string | null>(
     null
@@ -172,6 +216,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     [analytics.revenueSeries]
   );
 
+  const recAnalytics = useMemo(
+    () => computeRecommendationAnalytics(interactions, products),
+    [interactions, products]
+  );
+
   // Danh sách khách hàng tổng hợp (kết hợp khách đã quản lý + khách phát sinh từ đơn hàng mới)
   const mergedCustomers = useMemo(() => {
     const map = new Map<string, ManagedCustomerRecord>();
@@ -190,20 +239,26 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           status: 'active',
           joinedDate: summary.lastOrderDate.split('-').pop()?.trim() || 'Hôm nay',
           favoriteDrink: summary.reorderedItems[0]?.name || 'Đang cập nhật',
+          tasteTags: ['#ÍtĐường', '#TràTráiCây'],
         });
       }
     }
     return Array.from(map.values()).map((c) => {
       const phoneKey = normalizePhoneDigits(c.phone);
       const summary = analytics.customerSummaries[phoneKey];
+      const validOrders = summary?.validOrders ?? 0;
+      const lastOrderDate = summary?.lastOrderDate ?? c.joinedDate;
+      const segInfo = classifyCustomerSegment(c, validOrders, lastOrderDate);
       return {
         record: c,
-        validOrders: summary?.validOrders ?? 0,
+        validOrders,
         totalOrders: summary?.totalOrders ?? 0,
         totalSpent: summary?.totalSpent ?? 0,
         isReturning: summary?.isReturning ?? false,
         reorderedItems: summary?.reorderedItems ?? [],
-        lastOrderDate: summary?.lastOrderDate ?? c.joinedDate,
+        lastOrderDate,
+        segment: segInfo.segment,
+        segmentLabel: segInfo.label,
       };
     });
   }, [customers, analytics.customerSummaries]);
@@ -211,21 +266,51 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const filteredCustomersList = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return mergedCustomers
-      .filter(({ record, isReturning, validOrders }) => {
-        if (customerSegment === 'returning' && !isReturning) return false;
-        if (customerSegment === 'one_time' && validOrders !== 1) return false;
+      .filter(({ record, segment }) => {
         if (customerSegment === 'locked' && record.status !== 'locked') return false;
+        if (
+          customerSegment !== 'all' &&
+          customerSegment !== 'locked' &&
+          segment !== customerSegment
+        ) {
+          return false;
+        }
         if (q) {
           return (
             record.name.toLowerCase().includes(q) ||
             record.phone.includes(q) ||
-            record.email.toLowerCase().includes(q)
+            record.email.toLowerCase().includes(q) ||
+            (record.tasteTags || []).join(' ').toLowerCase().includes(q)
           );
         }
         return true;
       })
       .sort((a, b) => b.totalSpent - a.totalSpent || b.validOrders - a.validOrders);
   }, [mergedCustomers, customerSearch, customerSegment]);
+
+  // Simulator: preview ranking for chosen customer
+  const simulatedTopProducts = useMemo(() => {
+    const targetCus = mergedCustomers.find(
+      (c) => normalizePhoneDigits(c.record.phone) === normalizePhoneDigits(simCustomerPhone)
+    );
+    const simUser: UserProfile = {
+      ...INITIAL_USER_PROFILE,
+      isSignedIn: true,
+      name: targetCus?.record.name || 'Khách mẫu',
+      phone: targetCus?.record.phone || simCustomerPhone,
+      tasteTags: targetCus?.record.tasteTags || ['#ÍtĐường', '#TràTráiCây'],
+    };
+    const cusOrders = allOrders.filter(
+      (o) => normalizePhoneDigits(o.recipientPhone) === normalizePhoneDigits(simUser.phone)
+    );
+    return rankProductsForUser(
+      products.filter((p) => !p.isOutOfStock),
+      simUser,
+      cusOrders,
+      allOrders,
+      algoDraft
+    ).slice(0, 5);
+  }, [mergedCustomers, simCustomerPhone, allOrders, products, algoDraft]);
 
   const inspectedCustomerOrders = useMemo(() => {
     if (!inspectingCustomerPhone) return [];
@@ -266,6 +351,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   const openCreateProductModal = () => {
     setEditingProduct(null);
+    setAttrError(null);
     setProdForm({
       name: '',
       basePrice: '55000',
@@ -277,12 +363,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       image: DEFAULT_PRODUCTS[0].image,
       isBestSeller: false,
       isNewArrival: true,
+      strength: '',
+      sweetness: '',
+      flavorProfile: '',
+      hasCaffeine: '',
     });
     setProductModalOpen(true);
   };
 
   const openEditProductModal = (p: Product) => {
+    const attr = getProductAttributes(p);
     setEditingProduct(p);
+    setAttrError(null);
     setProdForm({
       name: p.name,
       basePrice: String(p.basePrice),
@@ -294,6 +386,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       image: p.image,
       isBestSeller: Boolean(p.isBestSeller),
       isNewArrival: Boolean(p.isNewArrival),
+      strength: attr.strength,
+      sweetness: attr.sweetness,
+      flavorProfile: attr.flavorProfile,
+      hasCaffeine: attr.hasCaffeine ? 'yes' : 'no',
     });
     setProductModalOpen(true);
   };
@@ -303,9 +399,29 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     const trimmedName = prodForm.name.trim();
     const numericPrice = Math.max(1000, Number(prodForm.basePrice) || 50000);
     if (trimmedName.length < 2) {
-      onNotify('Vui lòng nhập tên món hợp lệ (tối thiểu 2 ký tự).');
+      setAttrError('Vui lòng nhập tên món hợp lệ (tối thiểu 2 ký tự).');
       return;
     }
+
+    if (
+      prodForm.strength === '' ||
+      prodForm.sweetness === '' ||
+      prodForm.flavorProfile === '' ||
+      prodForm.hasCaffeine === ''
+    ) {
+      setAttrError(
+        'Bắt buộc gán đầy đủ Thuộc tính Sản phẩm (Độ đậm, Độ ngọt, Hương vị, Caffeine) để thuật toán Cosine Similarity tính điểm tương đồng.'
+      );
+      return;
+    }
+
+    setAttrError(null);
+    const attributes: ProductAttributes = {
+      strength: prodForm.strength,
+      sweetness: prodForm.sweetness,
+      flavorProfile: prodForm.flavorProfile,
+      hasCaffeine: prodForm.hasCaffeine === 'yes',
+    };
 
     const slug = trimmedName
       .toLowerCase()
@@ -335,9 +451,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         isBestSeller: prodForm.isBestSeller,
         isNewArrival: prodForm.isNewArrival,
         isDrinkCustomizable: prodForm.category === 'drinks',
+        caffeineLevel: attributes.hasCaffeine
+          ? attributes.strength >= 4
+            ? 'high'
+            : 'medium'
+          : 'none',
+        attributes,
       };
       onUpdateProduct(updated);
-      onNotify(`Đã cập nhật món "${trimmedName}".`);
+      onNotify(`Đã cập nhật món "${trimmedName}" và vector thuộc tính Content-based.`);
     } else {
       const newId = `${slug || 'mon-moi'}-${Date.now().toString().slice(-4)}`;
       const created: Product = {
@@ -364,19 +486,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 { code: 'L', label: 'Size L', price: numericPrice + 10000 },
               ]
             : undefined,
-        tags: [prodForm.subCategory, ...(prodForm.isBestSeller ? ['Best Seller'] : [])],
+        tags: [
+          prodForm.subCategory,
+          attributes.flavorProfile,
+          attributes.hasCaffeine ? 'Có Caffeine' : 'Không Caffeine',
+          ...(prodForm.isBestSeller ? ['Best Seller'] : []),
+        ],
         subCategory: prodForm.subCategory,
         subCategories: [
           prodForm.subCategory,
           ...(prodForm.isBestSeller ? ['Best Seller'] : []),
         ],
+        caffeineLevel: attributes.hasCaffeine
+          ? attributes.strength >= 4
+            ? 'high'
+            : 'medium'
+          : 'none',
+        attributes,
         isBestSeller: prodForm.isBestSeller,
         isNewArrival: prodForm.isNewArrival,
         ingredients: prodForm.ingredients.trim() || undefined,
         origin: prodForm.origin.trim() || undefined,
       };
       onAddProduct(created);
-      onNotify(`Đã thêm món mới "${trimmedName}" vào thực đơn!`);
+      onNotify(`Đã thêm món "${trimmedName}" kèm tag thuộc tính Cosine Similarity!`);
     }
 
     setProductModalOpen(false);
@@ -384,8 +517,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   const tabItems: { id: AdminTab; label: string; icon: string }[] = [
     { id: 'overview', label: 'Thống kê doanh thu', icon: 'analytics' },
-    { id: 'products', label: 'Quản lý món', icon: 'restaurant_menu' },
-    { id: 'customers', label: 'Quản lý người dùng', icon: 'group' },
+    { id: 'recommend_analytics', label: 'Thống kê Gợi ý', icon: 'query_stats' },
+    { id: 'algorithm', label: 'Cấu hình Thuật toán', icon: 'tune' },
+    { id: 'products', label: 'Món & Thuộc tính', icon: 'restaurant_menu' },
+    { id: 'customers', label: 'Người dùng & Gu', icon: 'group' },
     { id: 'orders', label: 'Quản lý đơn hàng', icon: 'receipt_long' },
   ];
 
@@ -915,7 +1050,650 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           )}
 
           {/* =================================================================
-           * TAB 2: QUẢN LÝ MÓN (THÊM / SỬA / BẬT-TẮT / XÓA)
+           * TAB: THỐNG KÊ GỢI Ý (RECOMMENDATION ANALYTICS)
+           * ================================================================= */}
+          {activeTab === 'recommend_analytics' && (
+            <div className="space-y-6">
+              {/* 4 KPI Summary Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 space-y-2">
+                  <p className="text-xs font-medium text-on-surface-variant">
+                    CTR (Click-Through Rate)
+                  </p>
+                  <p className="font-mono-num text-2xl sm:text-3xl font-bold text-[#2C4C35]">
+                    {recAnalytics.ctrPct}%
+                  </p>
+                  <p className="text-xs text-on-surface-variant font-mono-num">
+                    {recAnalytics.recommendedClicks} click / {recAnalytics.recommendedViews} lượt hiển thị
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 space-y-2">
+                  <p className="text-xs font-medium text-on-surface-variant">
+                    Conversion Rate (Mua từ gợi ý)
+                  </p>
+                  <p className="font-mono-num text-2xl sm:text-3xl font-bold text-[#16A34A]">
+                    {recAnalytics.conversionPct}%
+                  </p>
+                  <p className="text-xs text-on-surface-variant font-mono-num">
+                    {recAnalytics.recommendedPurchases} đơn mua / {recAnalytics.recommendedClicks} click
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 space-y-2">
+                  <p className="text-xs font-medium text-on-surface-variant">
+                    Doanh thu từ món gợi ý
+                  </p>
+                  <p className="font-mono-num text-2xl sm:text-3xl font-bold text-espresso">
+                    {formatVnd(recAnalytics.recommendedRevenue)}
+                  </p>
+                  <p className="text-xs text-on-surface-variant font-mono-num">
+                    {recAnalytics.recommendedAdds} lượt thêm giỏ từ module gợi ý
+                  </p>
+                </div>
+
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 space-y-2">
+                  <p className="text-xs font-medium text-on-surface-variant">
+                    Tổng bản ghi Tracking (`interactions`)
+                  </p>
+                  <p className="font-mono-num text-2xl sm:text-3xl font-bold text-espresso">
+                    {recAnalytics.totalInteractions}
+                  </p>
+                  <p className="text-xs text-on-surface-variant">
+                    view · click · add_to_cart · purchase
+                  </p>
+                </div>
+              </div>
+
+              {/* Phễu chuyển đổi Gợi ý */}
+              <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-espresso">
+                      Phễu chuyển đổi hành vi Gợi ý (Tracking Funnel)
+                    </h2>
+                    <p className="text-xs text-on-surface-variant">
+                      Tổng hợp từ bảng interactions được ghi nhận theo thời gian thực qua POST /api/interactions
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  {[
+                    {
+                      label: '1. Hiển thị gợi ý (view)',
+                      value: recAnalytics.recommendedViews,
+                      pct: 100,
+                      barColor: 'bg-[#CBD5C7]',
+                    },
+                    {
+                      label: '2. Nhấp xem món (click)',
+                      value: recAnalytics.recommendedClicks,
+                      pct: recAnalytics.ctrPct,
+                      barColor: 'bg-[#7FA882]',
+                    },
+                    {
+                      label: '3. Thêm giỏ (add_to_cart)',
+                      value: recAnalytics.recommendedAdds,
+                      pct:
+                        recAnalytics.recommendedViews > 0
+                          ? Math.round(
+                              (recAnalytics.recommendedAdds / recAnalytics.recommendedViews) *
+                                1000
+                            ) / 10
+                          : 0,
+                      barColor: 'bg-[#4E7B57]',
+                    },
+                    {
+                      label: '4. Thanh toán (purchase)',
+                      value: recAnalytics.recommendedPurchases,
+                      pct:
+                        recAnalytics.recommendedViews > 0
+                          ? Math.round(
+                              (recAnalytics.recommendedPurchases /
+                                recAnalytics.recommendedViews) *
+                                1000
+                            ) / 10
+                          : 0,
+                      barColor: 'bg-[#2C4C35]',
+                    },
+                  ].map((step) => (
+                    <div
+                      key={step.label}
+                      className="p-4 rounded-xl bg-[#FAF7F2] border border-[#EFE9DD] space-y-2"
+                    >
+                      <p className="text-xs font-medium text-on-surface-variant">
+                        {step.label}
+                      </p>
+                      <div className="flex items-baseline justify-between">
+                        <span className="font-mono-num text-xl font-bold text-espresso">
+                          {step.value}
+                        </span>
+                        <span className="font-mono-num text-xs font-semibold text-primary">
+                          {step.pct}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#E8E1D4] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${step.barColor}`}
+                          style={{ width: `${Math.min(100, step.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2 Bảng xếp hạng: Top 5 gợi ý nhiều nhất & Top 5 gợi ý nhưng ít mua */}
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                {/* Bảng 1: Top 5 món được gợi ý nhiều nhất */}
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#EFE9DD]">
+                    <h3 className="font-display text-base font-bold text-espresso">
+                      Top 5 món được gợi ý nhiều nhất
+                    </h3>
+                    <p className="text-xs text-on-surface-variant">
+                      Các sản phẩm xuất hiện nhiều nhất trên các module gợi ý &amp; tỷ lệ click
+                    </p>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                          <th className="py-2.5 px-4">#</th>
+                          <th className="py-2.5 px-4">Sản phẩm</th>
+                          <th className="py-2.5 px-4 text-right">Hiển thị</th>
+                          <th className="py-2.5 px-4 text-right">CTR</th>
+                          <th className="py-2.5 px-4 text-right">Mua</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0EAE0] text-sm">
+                        {recAnalytics.top5MostRecommended.map((row, idx) => (
+                          <tr key={row.productId} className="hover:bg-[#FAF7F2]/80">
+                            <td className="py-3 px-4 font-mono-num text-xs font-bold text-on-surface-variant">
+                              {idx + 1}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2.5 min-w-[160px]">
+                                <div className="w-8 h-8 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
+                                  <SafeImage
+                                    src={row.image}
+                                    alt={row.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-espresso truncate text-xs">
+                                    {row.name}
+                                  </p>
+                                  <p className="text-[11px] text-on-surface-variant">
+                                    {row.flavorProfile}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold text-espresso">
+                              {row.recommendedViews}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-semibold text-[#2C4C35]">
+                              {row.ctrPct}%
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-[#16A34A]">
+                              {row.recommendedPurchases}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Bảng 2: Top 5 món được gợi ý nhưng ít người mua */}
+                <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-[#EFE9DD] flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-espresso">
+                        Top 5 món được gợi ý nhưng ít người mua
+                      </h3>
+                      <p className="text-xs text-on-surface-variant">
+                        Giúp Admin kiểm tra tag thuộc tính sai lệch hoặc điều chỉnh trọng số
+                      </p>
+                    </div>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                          <th className="py-2.5 px-4">Sản phẩm</th>
+                          <th className="py-2.5 px-4 text-right">Hiển thị</th>
+                          <th className="py-2.5 px-4 text-right">Click</th>
+                          <th className="py-2.5 px-4 text-right">Conv</th>
+                          <th className="py-2.5 px-4 text-right">Xử lý</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0EAE0] text-sm">
+                        {recAnalytics.top5RecommendedLowPurchase.map((row) => {
+                          const prodObj = products.find((p) => p.id === row.productId);
+                          return (
+                            <tr key={row.productId} className="hover:bg-[#FAF7F2]/80">
+                              <td className="py-3 px-4">
+                                <div className="flex items-center gap-2.5 min-w-[160px]">
+                                  <div className="w-8 h-8 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
+                                    <SafeImage
+                                      src={row.image}
+                                      alt={row.name}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="font-semibold text-espresso truncate text-xs">
+                                      {row.name}
+                                    </p>
+                                    <p className="text-[11px] text-[#B45309]">
+                                      {row.recommendedPurchases} lượt mua · {row.flavorProfile}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-num text-xs text-espresso">
+                                {row.recommendedViews}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-num text-xs text-on-surface-variant">
+                                {row.recommendedClicks}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-num text-xs font-bold text-error">
+                                {row.conversionPct}%
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                {prodObj && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditProductModal(prodObj)}
+                                    className="px-2.5 py-1 rounded-lg border border-[#DFD7C8] text-[11px] font-semibold text-espresso hover:bg-[#F4EEE3] cursor-pointer"
+                                  >
+                                    Sửa tag
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              {/* Nhật ký bảng interactions mới nhất */}
+              <div className="bg-white border border-[#E4DDD0] rounded-2xl overflow-hidden">
+                <div className="px-5 py-4 border-b border-[#EFE9DD] flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-espresso">
+                      Nhật ký hành vi người dùng (`interactions` table)
+                    </h3>
+                    <p className="text-xs text-on-surface-variant">
+                      Hiển thị 12 thao tác gần nhất: user_id, product_id, action, source, timestamp
+                    </p>
+                  </div>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                        <th className="py-2.5 px-4">user_id</th>
+                        <th className="py-2.5 px-4">product_id</th>
+                        <th className="py-2.5 px-4">action</th>
+                        <th className="py-2.5 px-4">source</th>
+                        <th className="py-2.5 px-4">Từ gợi ý</th>
+                        <th className="py-2.5 px-4 text-right">timestamp</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EAE0] text-xs">
+                      {interactions.slice(0, 12).map((ev) => (
+                        <tr key={ev.id} className="hover:bg-[#FAF7F2]/80">
+                          <td className="py-2.5 px-4 font-mono-num font-semibold text-espresso">
+                            {ev.user_id}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono-num text-primary">
+                            {ev.product_id}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono-num font-semibold">
+                            <span
+                              className={`px-2 py-0.5 rounded-md ${
+                                ev.action === 'purchase'
+                                  ? 'bg-[#f1fbf5] text-[#16A34A]'
+                                  : ev.action === 'add_to_cart'
+                                  ? 'bg-[#E8EFE5] text-[#2C4C35]'
+                                  : 'bg-[#F4EEE3] text-espresso'
+                              }`}
+                            >
+                              {ev.action}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 font-mono-num text-on-surface-variant">
+                            {ev.source}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            {ev.is_recommended ? (
+                              <span className="text-[#2C4C35] font-semibold">Có</span>
+                            ) : (
+                              <span className="text-on-surface-variant">Không</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-num text-on-surface-variant whitespace-nowrap">
+                            {new Date(ev.timestamp).toLocaleString('vi-VN')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+           * TAB: CẤU HÌNH THUẬT TOÁN (ALGORITHM SETTINGS)
+           * ================================================================= */}
+          {activeTab === 'algorithm' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                {/* Cột trái: Chỉnh trọng số Hybrid Scoring */}
+                <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFE9DD] pb-4">
+                    <div>
+                      <h2 className="font-display text-lg font-bold text-espresso">
+                        Trọng số Thuật toán Gợi ý (Hybrid Weights)
+                      </h2>
+                      <p className="text-xs text-on-surface-variant mt-0.5">
+                        Điều chỉnh tỷ trọng giữa lọc theo nội dung (Cosine Similarity), lọc cộng tác và độ phổ biến
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAlgoDraft(DEFAULT_ALGORITHM_SETTINGS)}
+                      className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] text-xs font-semibold text-espresso hover:bg-[#F4EEE3] cursor-pointer"
+                    >
+                      Mặc định (40/40/20)
+                    </button>
+                  </div>
+
+                  {/* Công thức trực tiếp */}
+                  <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#EFE9DD] space-y-2">
+                    <p className="text-[11px] font-semibold text-on-surface-variant uppercase tracking-wider">
+                      Công thức chấm điểm hiện tại
+                    </p>
+                    {(() => {
+                      const sumW = Math.max(
+                        1,
+                        algoDraft.contentWeight +
+                          algoDraft.collabWeight +
+                          algoDraft.bestsellerWeight
+                      );
+                      const cPct = Math.round((algoDraft.contentWeight / sumW) * 100);
+                      const lPct = Math.round((algoDraft.collabWeight / sumW) * 100);
+                      const bPct = Math.max(0, 100 - cPct - lPct);
+                      return (
+                        <p className="font-mono-num text-sm font-bold text-espresso">
+                          Điểm gợi ý = {cPct}% Content-based + {lPct}% Collaborative + {bPct}% Bestseller
+                        </p>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="space-y-4">
+                    {[
+                      {
+                        key: 'contentWeight' as const,
+                        label: 'Content-based (Cosine Similarity trên Thuộc tính)',
+                        desc: 'So khớp vector [Độ đậm, Độ ngọt, Hương vị, Caffeine] với Gu người dùng',
+                        value: algoDraft.contentWeight,
+                      },
+                      {
+                        key: 'collabWeight' as const,
+                        label: 'Collaborative Filtering (Hành vi đồng mua)',
+                        desc: 'Gợi ý món dựa trên lịch sử những khách có cùng lựa chọn',
+                        value: algoDraft.collabWeight,
+                      },
+                      {
+                        key: 'bestsellerWeight' as const,
+                        label: 'Bestseller Popularity (Xu hướng bán chạy)',
+                        desc: 'Ưu tiên các món có lượt mua và đánh giá cao toàn quán',
+                        value: algoDraft.bestsellerWeight,
+                      },
+                    ].map((slider) => (
+                      <div key={slider.key} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-espresso">{slider.label}</span>
+                          <span className="font-mono-num font-bold text-[#2C4C35] text-sm">
+                            {slider.value}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          step={5}
+                          value={slider.value}
+                          onChange={(e) =>
+                            setAlgoDraft((prev) => ({
+                              ...prev,
+                              [slider.key]: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full accent-[#2C4C35] cursor-pointer"
+                        />
+                        <p className="text-[11px] text-on-surface-variant">{slider.desc}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-3 border-t border-[#EFE9DD] flex items-center justify-end gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const total = Math.max(
+                          1,
+                          algoDraft.contentWeight +
+                            algoDraft.collabWeight +
+                            algoDraft.bestsellerWeight
+                        );
+                        const normalized: AlgorithmSettings = {
+                          ...algoDraft,
+                          contentWeight: Math.round((algoDraft.contentWeight / total) * 100),
+                          collabWeight: Math.round((algoDraft.collabWeight / total) * 100),
+                          bestsellerWeight: Math.max(
+                            0,
+                            100 -
+                              Math.round((algoDraft.contentWeight / total) * 100) -
+                              Math.round((algoDraft.collabWeight / total) * 100)
+                          ),
+                        };
+                        setAlgoDraft(normalized);
+                        onUpdateAlgorithmSettings?.(normalized);
+                        onNotify(
+                          `Đã cập nhật trọng số thuật toán (${normalized.contentWeight}/${normalized.collabWeight}/${normalized.bestsellerWeight})!`
+                        );
+                      }}
+                      className="px-5 py-2.5 rounded-xl bg-[#2C4C35] hover:bg-[#1f3726] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Lưu &amp; Áp dụng trọng số
+                    </button>
+                  </div>
+                </div>
+
+                {/* Cột phải: Bật/Tắt các Module gợi ý trên Trang chủ */}
+                <div className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-4">
+                  <div className="border-b border-[#EFE9DD] pb-3">
+                    <h2 className="font-display text-lg font-bold text-espresso">
+                      Bật / Tắt Module Trang chủ
+                    </h2>
+                    <p className="text-xs text-on-surface-variant mt-0.5">
+                      Kiểm soát các khối hiển thị trên Trang chủ cho Khách &amp; Thành viên
+                    </p>
+                  </div>
+
+                  <div className="space-y-3">
+                    {(
+                      [
+                        {
+                          key: 'bestSeller',
+                          title: 'Khối Best-seller (Khách vãng lai)',
+                          desc: 'Hiển thị 4 sản phẩm bán chạy nhất',
+                        },
+                        {
+                          key: 'newArrivals',
+                          title: 'Khối Món mới lên kệ (Khách vãng lai)',
+                          desc: 'Giới thiệu các mẻ trà/bánh vừa ra mắt',
+                        },
+                        {
+                          key: 'tasteMatch',
+                          title: 'Khối Gợi ý theo Gu (Cosine + Hybrid)',
+                          desc: 'Khám phá hương vị cho Khách & Khuyến nghị theo gu cho Thành viên',
+                        },
+                        {
+                          key: 'memberFavorites',
+                          title: 'Khối Món quen yêu thích (Thành viên)',
+                          desc: 'Top 3 món khách đã mua nhiều nhất để gọi lại 1 chạm',
+                        },
+                        {
+                          key: 'perfectCombo',
+                          title: 'Khối Combo hoàn hảo (Thành viên)',
+                          desc: 'Ghép đôi đồ uống quen + bánh thủ công tiết kiệm 10%',
+                        },
+                      ] as const
+                    ).map((mod) => {
+                      const enabled = algoDraft.homeModules[mod.key];
+                      return (
+                        <div
+                          key={mod.key}
+                          className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#FAF7F2] border border-[#EFE9DD]"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-espresso">{mod.title}</p>
+                            <p className="text-[11px] text-on-surface-variant mt-0.5">
+                              {mod.desc}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextSettings: AlgorithmSettings = {
+                                ...algoDraft,
+                                homeModules: {
+                                  ...algoDraft.homeModules,
+                                  [mod.key]: !enabled,
+                                },
+                              };
+                              setAlgoDraft(nextSettings);
+                              onUpdateAlgorithmSettings?.(nextSettings);
+                              onNotify(
+                                `${!enabled ? 'Đã bật' : 'Đã tắt'} module "${mod.title}".`
+                              );
+                            }}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                              enabled
+                                ? 'bg-[#2C4C35] text-white'
+                                : 'bg-[#E6DFD3] text-on-surface-variant'
+                            }`}
+                          >
+                            {enabled ? 'Đang bật' : 'Đang tắt'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bộ mô phỏng xếp hạng trực tiếp cho từng Profile Gu */}
+              <div className="bg-white border border-[#E4DDD0] rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-espresso">
+                      Kiểm thử Xếp hạng Gợi ý theo Gu Khách hàng (Live Preview)
+                    </h3>
+                    <p className="text-xs text-on-surface-variant">
+                      Chọn 1 khách hàng để xem điểm Cosine Similarity, Collaborative &amp; Hybrid thay đổi tức thời theo trọng số
+                    </p>
+                  </div>
+                  <select
+                    value={simCustomerPhone}
+                    onChange={(e) => setSimCustomerPhone(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl bg-[#F7F4EE] border border-[#DFD7C8] text-xs font-semibold text-espresso cursor-pointer"
+                  >
+                    {mergedCustomers.map((c) => (
+                      <option key={c.record.id} value={c.record.phone}>
+                        {c.record.name} ({(c.record.tasteTags || []).join(', ') || 'Chưa gắn gu'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
+                        <th className="py-2.5 px-4">#</th>
+                        <th className="py-2.5 px-4">Sản phẩm</th>
+                        <th className="py-2.5 px-4">Thẻ động</th>
+                        <th className="py-2.5 px-4 text-right">Cosine</th>
+                        <th className="py-2.5 px-4 text-right">Collab</th>
+                        <th className="py-2.5 px-4 text-right">Bestseller</th>
+                        <th className="py-2.5 px-4 text-right">Điểm Hybrid</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EAE0] text-xs">
+                      {simulatedTopProducts.map((row, idx) => (
+                        <tr key={row.product.id}>
+                          <td className="py-2.5 px-4 font-mono-num font-bold">{idx + 1}</td>
+                          <td className="py-2.5 px-4 font-semibold text-espresso">
+                            {row.product.name}
+                          </td>
+                          <td className="py-2.5 px-4">
+                            <span className="px-2 py-0.5 rounded-md bg-[#E8EFE5] text-[#2C4C35] font-semibold">
+                              {row.dynamicTag || 'Chuẩn vị'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-num">
+                            {Math.round(row.cosineScore * 100)}%
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-num">
+                            {Math.round(row.collabScore * 100)}%
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-num">
+                            {Math.round(row.bestsellerScore * 100)}%
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono-num font-bold text-[#2C4C35]">
+                            {(row.hybridScore * 100).toFixed(1)} đ
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="pt-3 border-t border-[#EFE9DD] flex flex-wrap gap-3 text-[11px] font-mono-num text-on-surface-variant">
+                  <span>API Active:</span>
+                  <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0]">
+                    POST /api/interactions
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0]">
+                    GET /api/recommend/home
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0]">
+                    GET /api/recommend/similar/:productId
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0]">
+                    POST /api/recommend/settings
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* =================================================================
+           * TAB 2: QUẢN LÝ MÓN & THUỘC TÍNH CONTENT-BASED
            * ================================================================= */}
           {activeTab === 'products' && (
             <div className="space-y-5">
@@ -977,17 +1755,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
                         <th className="py-3 px-4">Món</th>
                         <th className="py-3 px-4">Nhóm</th>
+                        <th className="py-3 px-4">Thuộc tính Cosine Similarity</th>
                         <th className="py-3 px-4 text-right">Giá bán</th>
-                        <th className="py-3 px-4">Gắn nhãn</th>
                         <th className="py-3 px-4">Trạng thái</th>
                         <th className="py-3 px-4 text-right">Thao tác</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#F0EAE0] text-sm">
-                      {filteredProductsList.map((p) => (
+                      {filteredProductsList.map((p) => {
+                        const attr = getProductAttributes(p);
+                        return (
                         <tr key={p.id} className="hover:bg-[#FAF7F2]/80">
                           <td className="py-3 px-4">
-                            <div className="flex items-center gap-3 min-w-[210px]">
+                            <div className="flex items-center gap-3 min-w-[200px]">
                               <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#F4EEE3] shrink-0">
                                 <SafeImage
                                   src={p.image}
@@ -997,8 +1777,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               </div>
                               <div className="min-w-0">
                                 <p className="font-semibold text-espresso truncate">{p.name}</p>
-                                <p className="text-xs text-on-surface-variant truncate max-w-[260px]">
-                                  {p.shortDesc}
+                                <p className="text-xs text-on-surface-variant truncate max-w-[220px]">
+                                  {[
+                                    p.isBestSeller ? 'Bán chạy' : '',
+                                    p.isNewArrival ? 'Món mới' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || p.shortDesc}
                                 </p>
                               </div>
                             </div>
@@ -1006,16 +1791,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           <td className="py-3 px-4 text-xs text-on-surface-variant whitespace-nowrap">
                             {p.subCategory || p.categoryLabel}
                           </td>
+                          <td className="py-3 px-4 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-[230px]">
+                              <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0] font-mono-num text-[11px] text-espresso">
+                                Đậm: {attr.strength}/5
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0] font-mono-num text-[11px] text-espresso">
+                                Ngọt: {attr.sweetness}/5
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-[#E8EFE5] text-[11px] font-semibold text-[#2C4C35]">
+                                {attr.flavorProfile}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                  attr.hasCaffeine
+                                    ? 'bg-[#FEF3C7] text-[#92400E]'
+                                    : 'bg-[#F4EEE3] text-on-surface-variant'
+                                }`}
+                              >
+                                {attr.hasCaffeine ? 'Caffeine: Có' : '0% Caffeine'}
+                              </span>
+                            </div>
+                          </td>
                           <td className="py-3 px-4 text-right font-mono-num font-bold text-espresso whitespace-nowrap">
                             {formatVnd(p.basePrice)}
-                          </td>
-                          <td className="py-3 px-4 text-xs text-on-surface-variant whitespace-nowrap">
-                            {[
-                              p.isBestSeller ? 'Bán chạy' : '',
-                              p.isNewArrival ? 'Món mới' : '',
-                            ]
-                              .filter(Boolean)
-                              .join(' · ') || 'Tiêu chuẩn'}
                           </td>
                           <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
                             {p.isOutOfStock ? (
@@ -1063,7 +1862,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1072,7 +1872,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           )}
 
           {/* =================================================================
-           * TAB 3: QUẢN LÝ NGƯỜI DÙNG & LỊCH SỬ MUA TỪNG KHÁCH
+           * TAB 3: QUẢN LÝ NGƯỜI DÙNG, PHÂN KHÚC & PROFILE GU
            * ================================================================= */}
           {activeTab === 'customers' && (
             <div className="space-y-5">
@@ -1085,7 +1885,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     type="text"
                     value={customerSearch}
                     onChange={(e) => setCustomerSearch(e.target.value)}
-                    placeholder="Tìm tên, số điện thoại khách hàng..."
+                    placeholder="Tìm tên, SĐT hoặc tag gu (#ÍtĐường...)..."
                     className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#F7F4EE] border border-[#DFD7C8] text-xs sm:text-sm focus:outline-none focus:border-primary"
                   />
                 </div>
@@ -1093,9 +1893,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <div className="flex items-center gap-1 p-1 bg-[#F4EEE3] rounded-lg overflow-x-auto">
                   {(
                     [
-                      { id: 'all', label: 'Tất cả khách' },
-                      { id: 'returning', label: 'Quay lại (≥ 2 đơn)' },
-                      { id: 'one_time', label: 'Mua 1 lần' },
+                      { id: 'all', label: 'Tất cả' },
+                      { id: 'loyal_user', label: 'User trung thành' },
+                      { id: 'new_user', label: 'User mới' },
+                      { id: 'inactive_user', label: 'User ít hoạt động' },
                       { id: 'locked', label: 'Đang khóa' },
                     ] as const
                   ).map((seg) => (
@@ -1121,12 +1922,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <thead>
                       <tr className="border-b border-[#EFE9DD] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant">
                         <th className="py-3 px-4">Khách hàng</th>
-                        <th className="py-3 px-4">Hạng thành viên</th>
+                        <th className="py-3 px-4">Phân khúc (Segment)</th>
+                        <th className="py-3 px-4">Profile Gu</th>
                         <th className="py-3 px-4 text-right">Số đơn</th>
-                        <th className="py-3 px-4">Món hay đặt lại</th>
                         <th className="py-3 px-4 text-right">Tổng chi tiêu</th>
                         <th className="py-3 px-4 text-right">Điểm</th>
-                        <th className="py-3 px-4">Trạng thái</th>
                         <th className="py-3 px-4 text-right">Quản lý</th>
                       </tr>
                     </thead>
@@ -1136,48 +1936,65 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           record,
                           validOrders,
                           totalSpent,
-                          isReturning,
                           reorderedItems,
+                          segment,
+                          segmentLabel,
                         }) => (
                           <tr key={record.id} className="hover:bg-[#FAF7F2]/80">
                             <td className="py-3 px-4">
                               <p className="font-semibold text-espresso">{record.name}</p>
                               <p className="font-mono-num text-xs text-on-surface-variant">
-                                {record.phone} · {record.email}
+                                {record.phone} ·{' '}
+                                {record.status === 'active' ? 'Hoạt động' : 'Tạm khóa'}
                               </p>
                             </td>
-                            <td className="py-3 px-4 text-xs text-on-surface-variant">
-                              <p className="font-medium text-espresso">{record.tier}</p>
-                              <p>
-                                {isReturning
-                                  ? `Khách quay lại (${validOrders} đơn)`
-                                  : validOrders === 1
-                                  ? 'Mua lần đầu'
-                                  : 'Chưa phát sinh đơn'}
+                            <td className="py-3 px-4 text-xs whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2.5 py-1 rounded-md font-semibold ${
+                                  segment === 'loyal_user'
+                                    ? 'bg-[#E8EFE5] text-[#2C4C35]'
+                                    : segment === 'new_user'
+                                    ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : 'bg-[#FEF3C7] text-[#92400E]'
+                                }`}
+                              >
+                                {segmentLabel}
+                              </span>
+                              <p className="text-[11px] text-on-surface-variant mt-1">
+                                {record.tier}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 text-xs">
+                              <div className="flex flex-wrap gap-1 max-w-[230px]">
+                                {(record.tasteTags && record.tasteTags.length > 0
+                                  ? record.tasteTags
+                                  : ['#ChưaGắnGu']
+                                ).map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="px-2 py-0.5 rounded bg-[#FAF7F2] border border-[#E4DDD0] text-[11px] font-medium text-espresso"
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                              <p className="text-[11px] text-on-surface-variant mt-1 truncate max-w-[230px]">
+                                Hay đặt:{' '}
+                                {reorderedItems.length > 0
+                                  ? reorderedItems
+                                      .map((ri) => `${ri.name} (×${ri.count})`)
+                                      .join(', ')
+                                  : record.favoriteDrink}
                               </p>
                             </td>
                             <td className="py-3 px-4 text-right font-mono-num font-bold text-espresso">
                               {validOrders}
-                            </td>
-                            <td className="py-3 px-4 text-xs text-on-surface-variant max-w-[220px] truncate">
-                              {reorderedItems.length > 0
-                                ? reorderedItems
-                                    .map((ri) => `${ri.name} (×${ri.count})`)
-                                    .join(', ')
-                                : record.favoriteDrink}
                             </td>
                             <td className="py-3 px-4 text-right font-mono-num font-bold text-primary whitespace-nowrap">
                               {formatVnd(totalSpent)}
                             </td>
                             <td className="py-3 px-4 text-right font-mono-num font-semibold text-espresso">
                               {record.points}
-                            </td>
-                            <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
-                              {record.status === 'active' ? (
-                                <span className="text-[#16A34A]">Hoạt động</span>
-                              ) : (
-                                <span className="text-error">Tạm khóa</span>
-                              )}
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
@@ -1186,7 +2003,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                   onClick={() => setInspectingCustomerPhone(record.phone)}
                                   className="px-2.5 py-1 rounded-lg border border-[#DFD7C8] text-xs font-semibold text-espresso hover:bg-[#F4EEE3] cursor-pointer"
                                 >
-                                  Lịch sử ({validOrders})
+                                  Hồ sơ Gu ({validOrders})
                                 </button>
                                 <button
                                   type="button"
@@ -1505,6 +2322,125 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   />
                 </div>
 
+                <div className="sm:col-span-2 p-4 rounded-xl bg-[#FAF7F2] border border-[#DFD7C8] space-y-3">
+                  <div>
+                    <p className="text-xs font-bold text-[#2C4C35]">
+                      Thuộc tính Thuật toán Content-based (Bắt buộc) *
+                    </p>
+                    <p className="text-[11px] text-on-surface-variant">
+                      Cần thiết để hệ thống tính điểm tương đồng Cosine Similarity với Gu của khách hàng
+                    </p>
+                  </div>
+
+                  {attrError && (
+                    <div className="p-2.5 rounded-lg bg-error-container/40 border border-error/40 text-xs font-semibold text-error">
+                      {attrError}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-espresso">
+                        Độ đậm (1–5) *
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {([1, 2, 3, 4, 5] as const).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() =>
+                              setProdForm((f) => ({ ...f, strength: lvl }))
+                            }
+                            className={`flex-1 py-1.5 rounded-lg text-xs font-mono-num font-bold border cursor-pointer ${
+                              prodForm.strength === lvl
+                                ? 'bg-[#2C4C35] text-white border-[#2C4C35]'
+                                : 'bg-white text-espresso border-[#DFD7C8]'
+                            }`}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-espresso">
+                        Độ ngọt (1–5) *
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {([1, 2, 3, 4, 5] as const).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() =>
+                              setProdForm((f) => ({ ...f, sweetness: lvl }))
+                            }
+                            className={`flex-1 py-1.5 rounded-lg text-xs font-mono-num font-bold border cursor-pointer ${
+                              prodForm.sweetness === lvl
+                                ? 'bg-[#2C4C35] text-white border-[#2C4C35]'
+                                : 'bg-white text-espresso border-[#DFD7C8]'
+                            }`}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-espresso">
+                        Hương vị chính *
+                      </label>
+                      <select
+                        value={prodForm.flavorProfile}
+                        onChange={(e) =>
+                          setProdForm((f) => ({
+                            ...f,
+                            flavorProfile: e.target.value as FlavorProfile | '',
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-[#DFD7C8] text-xs font-semibold text-espresso cursor-pointer"
+                      >
+                        <option value="">-- Chọn hương vị --</option>
+                        {FLAVOR_PROFILES.map((fp) => (
+                          <option key={fp} value={fp}>
+                            {fp}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-xs font-semibold text-espresso">
+                        Caffeine *
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(
+                          [
+                            { id: 'yes', label: 'Có' },
+                            { id: 'no', label: 'Không' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setProdForm((f) => ({ ...f, hasCaffeine: opt.id }))
+                            }
+                            className={`py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                              prodForm.hasCaffeine === opt.id
+                                ? 'bg-[#2C4C35] text-white border-[#2C4C35]'
+                                : 'bg-white text-espresso border-[#DFD7C8]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="sm:col-span-2 flex items-center gap-6 pt-1">
                   <label className="inline-flex items-center gap-2 text-xs font-semibold text-espresso cursor-pointer">
                     <input
@@ -1553,7 +2489,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       )}
 
       {/* =====================================================================
-       * MODAL XEM CHI TIẾT LỊCH SỬ MUA TỪNG KHÁCH HÀNG
+       * MODAL XEM CHI TIẾT PROFILE GU & LỊCH SỬ MUA TỪNG KHÁCH HÀNG
        * ===================================================================== */}
       {inspectingCustomerPhone && (
         <div className="fixed inset-0 z-50 bg-on-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -1561,10 +2497,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <div className="px-6 py-4 border-b border-[#EFE9DD] flex items-center justify-between">
               <div>
                 <h3 className="font-display text-lg font-bold text-espresso">
-                  Lịch sử mua hàng của khách ({inspectingCustomerPhone})
+                  Hồ sơ Gu &amp; Lịch sử mua hàng ({inspectingCustomerPhone})
                 </h3>
                 <p className="text-xs text-on-surface-variant">
-                  Dùng để xác định tỷ lệ khách quay lại và các món khách thường đặt lại
+                  Phân khúc, Profile Gu cá nhân và các món đặt lại từ dữ liệu mua hàng
                 </p>
               </div>
               <button
@@ -1577,7 +2513,50 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               </button>
             </div>
 
-            <div className="p-6 max-h-[70vh] overflow-y-auto space-y-3">
+            <div className="p-6 max-h-[75vh] overflow-y-auto space-y-4">
+              {(() => {
+                const matched = mergedCustomers.find(
+                  (c) =>
+                    normalizePhoneDigits(c.record.phone) ===
+                    normalizePhoneDigits(inspectingCustomerPhone)
+                );
+                if (!matched) return null;
+                return (
+                  <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E4DDD0] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-sm text-espresso">
+                          {matched.record.name}
+                        </p>
+                        <p className="text-xs text-on-surface-variant">
+                          Phân khúc:{' '}
+                          <strong className="text-[#2C4C35]">
+                            {matched.segmentLabel}
+                          </strong>{' '}
+                          · Hạng: {matched.record.tier}
+                        </p>
+                      </div>
+                      <span className="font-mono-num text-xs font-bold text-primary">
+                        {matched.record.points} điểm DAU
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-xs font-semibold text-espresso mr-1">
+                        Profile Gu:
+                      </span>
+                      {(matched.record.tasteTags || ['#ChưaGắnGu']).map((t) => (
+                        <span
+                          key={t}
+                          className="px-2.5 py-0.5 rounded-md bg-white border border-[#DFD7C8] text-xs font-semibold text-[#2C4C35]"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
               {inspectedCustomerOrders.length === 0 ? (
                 <p className="text-sm text-on-surface-variant text-center py-6">
                   Khách hàng này chưa có đơn hàng nào được ghi nhận.

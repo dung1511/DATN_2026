@@ -1,7 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
   Address,
+  AlgorithmSettings,
   CartItem,
+  InteractionAction,
+  InteractionEvent,
+  InteractionSource,
   ManagedCustomerRecord,
   Order,
   OrderStatus,
@@ -26,6 +30,10 @@ import {
   normalizePhoneDigits,
   verifyAdminCredentials,
 } from './data/adminConfig';
+import {
+  buildInitialInteractions,
+  DEFAULT_ALGORITHM_SETTINGS,
+} from './utils/recommendationEngine';
 import { Navbar } from './components/Navbar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { FloatingCartBar } from './components/FloatingCartBar';
@@ -155,6 +163,34 @@ export default function App() {
     return INITIAL_MANAGED_CUSTOMERS;
   });
 
+  const [algorithmSettings, setAlgorithmSettings] = useState<AlgorithmSettings>(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_STORE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed.algorithmSettings) return parsed.algorithmSettings;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_ALGORITHM_SETTINGS;
+  });
+
+  const [interactions, setInteractions] = useState<InteractionEvent[]>(() => {
+    try {
+      const saved = localStorage.getItem(ADMIN_STORE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.interactions) && parsed.interactions.length > 0) {
+          return parsed.interactions;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return buildInitialInteractions(PRODUCTS, buildSeededStoreOrders());
+  });
+
   const [wishlistIds, setWishlistIds] = useState<string[]>(['tra-dao-cam-sa', 'matcha-latte-yen-mach']);
   const [reviewsByProduct, setReviewsByProduct] = useState<Record<string, ProductReview[]>>(
     INITIAL_REVIEWS
@@ -185,12 +221,60 @@ export default function App() {
     try {
       localStorage.setItem(
         ADMIN_STORE_KEY,
-        JSON.stringify({ products, allStoreOrders, managedCustomers })
+        JSON.stringify({
+          products,
+          allStoreOrders,
+          managedCustomers,
+          algorithmSettings,
+          interactions: interactions.slice(0, 600),
+        })
       );
     } catch {
       // ignore
     }
-  }, [products, allStoreOrders, managedCustomers]);
+  }, [products, allStoreOrders, managedCustomers, algorithmSettings, interactions]);
+
+  useEffect(() => {
+    fetch('/api/recommend/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ products, orders: allStoreOrders }),
+    }).catch(() => undefined);
+  }, [products, allStoreOrders]);
+
+  const trackInteraction = useCallback(
+    (
+      productId: string,
+      action: InteractionAction,
+      source: InteractionSource,
+      isRecommended = false
+    ) => {
+      const userId = user.isSignedIn ? user.phone : 'guest';
+      const event: InteractionEvent = {
+        id: `int-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        user_id: userId,
+        product_id: productId,
+        action,
+        source,
+        is_recommended: isRecommended,
+        timestamp: new Date().toISOString(),
+      };
+      setInteractions((prev) => [event, ...prev].slice(0, 1200));
+
+      fetch('/api/interactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          user_id: userId,
+          product_id: productId,
+          action,
+          source,
+          is_recommended: isRecommended,
+        }),
+      }).catch(() => undefined);
+    },
+    [user.isSignedIn, user.phone]
+  );
 
   const navigate = useCallback((nextRoute: ScreenRoute) => {
     setRoute(nextRoute);
@@ -205,6 +289,7 @@ export default function App() {
 
   const handleSelectProduct = useCallback(
     (productId: string) => {
+      trackInteraction(productId, 'view', 'menu', false);
       const found = products.find((p) => p.id === productId);
       if (found) {
         setCustomizingProduct(found);
@@ -214,7 +299,7 @@ export default function App() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
-    [products]
+    [products, trackInteraction]
   );
 
   const handleOpenProductDetailPage = useCallback((productId: string) => {
@@ -242,6 +327,7 @@ export default function App() {
       },
       goToCart = false
     ) => {
+      trackInteraction(product.id, 'add_to_cart', 'detail', false);
       const cartKey = [
         product.id,
         options.size || 'Std',
@@ -289,7 +375,7 @@ export default function App() {
         );
       }
     },
-    [navigate, openSideCartForProduct]
+    [navigate, openSideCartForProduct, trackInteraction]
   );
 
   const handleAddFromGrabFoodModal = useCallback(
@@ -366,6 +452,12 @@ export default function App() {
 
       setCustomizingProduct(null);
       setSideCartOpen(false);
+      trackInteraction(product.id, 'add_to_cart', 'menu', false);
+      if (options.pairedProducts && options.pairedProducts.length > 0) {
+        options.pairedProducts.forEach((paired) => {
+          trackInteraction(paired.id, 'add_to_cart', 'side_cart', true);
+        });
+      }
       const pairedCount = options.pairedProducts?.length || 0;
       setSnackbarMessage(
         pairedCount > 0
@@ -373,48 +465,56 @@ export default function App() {
           : `Đã thêm ${product.name} vào giỏ hàng!`
       );
     },
-    []
+    [trackInteraction]
   );
 
-  const handleQuickAdd = useCallback((product: Product) => {
-    setCustomizingProduct(product);
-  }, []);
+  const handleQuickAdd = useCallback(
+    (product: Product) => {
+      trackInteraction(product.id, 'view', 'menu', false);
+      setCustomizingProduct(product);
+    },
+    [trackInteraction]
+  );
 
-  const handleQuickAddInsideSideCart = useCallback((product: Product) => {
-    const defaultSize = product.sizes
-      ? product.sizes[1] || product.sizes[0]
-      : undefined;
-    const size = defaultSize?.label;
-    const ice = product.isDrinkCustomizable ? '70% đá' : undefined;
-    const sugar = product.isDrinkCustomizable ? '50% đường' : undefined;
-    const unitPrice = defaultSize ? defaultSize.price : product.basePrice;
-    const cartKey = [product.id, size || 'Std', ice || '', sugar || '']
-      .filter(Boolean)
-      .join('__');
+  const handleQuickAddInsideSideCart = useCallback(
+    (product: Product) => {
+      trackInteraction(product.id, 'add_to_cart', 'side_cart', true);
+      const defaultSize = product.sizes
+        ? product.sizes[1] || product.sizes[0]
+        : undefined;
+      const size = defaultSize?.label;
+      const ice = product.isDrinkCustomizable ? '70% đá' : undefined;
+      const sugar = product.isDrinkCustomizable ? '50% đường' : undefined;
+      const unitPrice = defaultSize ? defaultSize.price : product.basePrice;
+      const cartKey = [product.id, size || 'Std', ice || '', sugar || '']
+        .filter(Boolean)
+        .join('__');
 
-    setCart((prev) => {
-      const existing = prev.find((i) => i.cartKey === cartKey);
-      if (existing) {
-        return prev.map((i) =>
-          i.cartKey === cartKey ? { ...i, quantity: i.quantity + 1 } : i
-        );
-      }
-      return [
-        ...prev,
-        {
-          cartKey,
-          productId: product.id,
-          name: product.name,
-          image: product.image,
-          unitPrice,
-          quantity: 1,
-          size,
-          ice,
-          sugar,
-        },
-      ];
-    });
-  }, []);
+      setCart((prev) => {
+        const existing = prev.find((i) => i.cartKey === cartKey);
+        if (existing) {
+          return prev.map((i) =>
+            i.cartKey === cartKey ? { ...i, quantity: i.quantity + 1 } : i
+          );
+        }
+        return [
+          ...prev,
+          {
+            cartKey,
+            productId: product.id,
+            name: product.name,
+            image: product.image,
+            unitPrice,
+            quantity: 1,
+            size,
+            ice,
+            sugar,
+          },
+        ];
+      });
+    },
+    [trackInteraction]
+  );
 
   const handleAddCombo = useCallback(() => {
     const tea = PRODUCTS.find((p) => p.id === 'tra-dao-cam-sa')!;
@@ -498,6 +598,16 @@ export default function App() {
   const recordOrderForAdmin = useCallback(
     (newOrder: Order, pointsEarned = 0, pointsSpent = 0) => {
       setAllStoreOrders((prev) => [newOrder, ...prev]);
+      newOrder.items.forEach((it) => {
+        const isRec =
+          it.optionsSummary.includes('Gợi ý') || it.optionsSummary.includes('Combo');
+        trackInteraction(
+          it.productId,
+          'purchase',
+          isRec ? 'side_cart' : 'menu',
+          isRec
+        );
+      });
       const normPhone = normalizePhoneDigits(newOrder.recipientPhone);
       setManagedCustomers((prev) => {
         const exists = prev.some((c) => normalizePhoneDigits(c.phone) === normPhone);
@@ -523,12 +633,13 @@ export default function App() {
             status: 'active',
             joinedDate: newOrder.date.split(' - ')[1] || 'Hôm nay',
             favoriteDrink: newOrder.items[0]?.name || 'Trà Đào Cam Sả',
+            tasteTags: ['#ÍtĐường', '#TràTráiCây'],
           },
           ...prev,
         ];
       });
     },
-    []
+    [trackInteraction]
   );
 
   const handleCheckoutMember = useCallback(
@@ -1045,6 +1156,15 @@ export default function App() {
     []
   );
 
+  const handleUpdateAlgorithmSettings = useCallback((next: AlgorithmSettings) => {
+    setAlgorithmSettings(next);
+    fetch('/api/recommend/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(next),
+    }).catch(() => undefined);
+  }, []);
+
   const activeProduct =
     products.find((p) => p.id === selectedProductId) || products[0] || PRODUCTS[0];
   const totalCartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -1085,6 +1205,8 @@ export default function App() {
             products={products}
             user={user}
             orders={orders}
+            allOrders={allStoreOrders}
+            algorithmSettings={algorithmSettings}
             onNavigate={navigate}
             onNavigateMenuCategory={handleNavigateMenuCategory}
             onSelectProduct={handleSelectProduct}
@@ -1094,16 +1216,22 @@ export default function App() {
             onAddPerfectCombo={handleAddPerfectCombo}
             onQuickAdd={handleQuickAdd}
             onOpenAuth={() => navigate('auth')}
+            onTrackInteraction={trackInteraction}
           />
         )}
 
         {route === 'menu' && (
           <MenuPage
             products={products}
+            user={user}
+            orders={orders}
+            allOrders={allStoreOrders}
+            algorithmSettings={algorithmSettings}
             initialCategory={menuCategory}
             onCategoryChange={setMenuCategory}
             onSelectProduct={handleSelectProduct}
             onQuickAdd={handleQuickAdd}
+            onTrackInteraction={trackInteraction}
           />
         )}
 
@@ -1147,6 +1275,9 @@ export default function App() {
         {route === 'product' && (
           <ProductDetailPage
             product={activeProduct}
+            products={products}
+            allOrders={allStoreOrders}
+            algorithmSettings={algorithmSettings}
             wishlistIds={wishlistIds}
             reviews={reviewsByProduct[activeProduct.id] || []}
             onToggleWishlist={handleToggleWishlist}
@@ -1156,6 +1287,7 @@ export default function App() {
             onNavigate={navigate}
             onAddReview={handleAddReview}
             onHelpfulReview={handleHelpfulReview}
+            onTrackInteraction={trackInteraction}
             userName={user.name}
           />
         )}
@@ -1185,6 +1317,9 @@ export default function App() {
             products={products}
             allOrders={allStoreOrders}
             customers={managedCustomers}
+            algorithmSettings={algorithmSettings}
+            interactions={interactions}
+            onUpdateAlgorithmSettings={handleUpdateAlgorithmSettings}
             onAddProduct={handleAddProductAdmin}
             onUpdateProduct={handleUpdateProductAdmin}
             onDeleteProduct={handleDeleteProductAdmin}
@@ -1278,6 +1413,7 @@ export default function App() {
 
       <SideCartDrawer
         open={sideCartOpen}
+        products={products}
         cart={cart}
         lastAddedProduct={lastAddedProduct}
         lastAddedNote={lastAddedNote}
