@@ -7,6 +7,7 @@ import {
   Product,
   ProductCategory,
   ScreenRoute,
+  TimeContextInfo,
   UserProfile,
 } from '../types';
 import { formatVnd, HERO_VISUAL_URL, PRODUCTS, STORY_IMAGES } from '../data/dauData';
@@ -40,6 +41,7 @@ interface HomeRecommendPayload {
   guestDiverseFlavors: GuestDiverseApiItem[];
   memberFavorites: MemberFavoriteApiItem[];
   memberTasteRecommendations: MemberTasteApiItem[];
+  timeContext?: TimeContextInfo;
   pagination?: {
     total: number;
     limit: number;
@@ -151,6 +153,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           memberTasteRecommendations: Array.isArray(data.memberTasteRecommendations)
             ? data.memberTasteRecommendations
             : [],
+          timeContext: data.timeContext,
           pagination: data.pagination,
         });
       })
@@ -381,6 +384,32 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         <div className="relative z-10 max-w-[1320px] w-full mx-auto px-4 sm:px-6 lg:px-12 my-auto grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-6 items-center">
           <div className="lg:col-span-5 flex flex-col items-start space-y-5 lg:pr-4">
+            {loadingRecommend && !homeData?.timeContext ? (
+              <div
+                aria-hidden="true"
+                className="h-8 w-72 max-w-full rounded-full bg-white/10 animate-pulse"
+              />
+            ) : homeData?.timeContext ? (
+              <div className="inline-flex flex-wrap items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#241b16]/85 border border-[#d69b5c]/35 text-xs text-[#f3e7d5]">
+                <span className="material-symbols-outlined text-[15px] text-[#d69b5c]">
+                  {homeData.timeContext.period === 'morning'
+                    ? 'wb_twilight'
+                    : homeData.timeContext.period === 'afternoon'
+                    ? 'wb_sunny'
+                    : homeData.timeContext.period === 'evening'
+                    ? 'partly_cloudy_day'
+                    : 'nights_stay'}
+                </span>
+                <span className="font-semibold text-[#e6c69f]">
+                  {homeData.timeContext.greeting}
+                </span>
+                <span className="text-white/30" aria-hidden="true">
+                  ·
+                </span>
+                <span className="text-[#cfc4b6]">{homeData.timeContext.subtitle}</span>
+              </div>
+            ) : null}
+
             <span className="text-[11px] uppercase tracking-[0.26em] text-[#d69b5c] font-semibold">
               {user.isSignedIn
                 ? `${user.tier} · ${user.points} điểm DAU`
@@ -807,6 +836,40 @@ export const HomePage: React.FC<HomePageProps> = ({
          * MEMBER HOMEPAGE EXPERIENCE (Favorites + Taste Recs + Perfect Combo)
          * ================================================================= */
         <>
+          {/* COLD-START CTA BANNER FOR NEW MEMBERS (No taste tags or no orders yet) */}
+          {(user.tasteTags.length === 0 || orders.length === 0) && (
+            <section className="w-full bg-[#EFE7D8] border-b border-outline-variant/45 py-8 sm:py-10">
+              <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-12">
+                <div className="rounded-3xl bg-espresso text-[#faf4ea] p-6 sm:p-8 shadow-zen flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                  <div className="flex items-start sm:items-center gap-4">
+                    <div className="w-12 h-12 rounded-2xl bg-[#d69b5c]/20 text-[#e6c69f] flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[26px]">swipe</span>
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[11px] uppercase tracking-[0.22em] text-[#d69b5c] font-semibold block">
+                        Cá nhân hóa trong 15 giây
+                      </span>
+                      <h2 className="font-display text-xl sm:text-2xl font-bold text-[#faf4ea]">
+                        Khám phá gu của bạn ngay - Vuốt để tìm món hợp vị!
+                      </h2>
+                      <p className="text-xs sm:text-sm text-[#cfc4b6]">
+                        Vuốt chọn các hương vị bạn yêu thích để DAU gợi ý thực đơn chuẩn khẩu vị riêng của bạn.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('swipe')}
+                    className="px-6 py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs sm:text-sm font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <span>Vuốt khám phá gu ngay</span>
+                    <span className="material-symbols-outlined text-[18px]">east</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* KHỐI 1 (MEMBER): MÓN QUEN YÊU THÍCH CỦA BẠN (Top 3 tần suất mua lại) */}
           {homeModules.memberFavorites && (
           <section

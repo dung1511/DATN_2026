@@ -12,6 +12,7 @@ interface ProductCardProps {
   showMatchBadge?: boolean;
   dynamicTag?: DynamicCardTag;
   matchPercent?: number;
+  badgeLabelOverride?: string | null;
   compact?: boolean;
 }
 
@@ -23,6 +24,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   showMatchBadge = false,
   dynamicTag = null,
   matchPercent,
+  badgeLabelOverride,
   compact = false,
 }) => {
   const primaryGroups =
@@ -38,6 +40,27 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   ].filter(Boolean);
 
   const renderBadge = () => {
+    if (badgeLabelOverride) {
+      const lower = badgeLabelOverride.toLowerCase();
+      const isExplore = lower.includes('khám phá');
+      const isBest = lower.includes('bestseller');
+      const isMatch = lower.includes('hợp gu');
+      const badgeClass = isBest
+        ? 'bg-espresso/90 text-[#f7eee2] border border-[#c78b4e]/50'
+        : isMatch
+        ? 'bg-[#2c4c35]/95 text-[#faf6ee] font-mono-num'
+        : isExplore
+        ? 'bg-[#c78b4e] text-[#191310]'
+        : 'bg-surface-container-lowest/95 text-espresso';
+      return (
+        <span
+          className={`absolute top-3 left-3 px-2.5 py-1 rounded-full backdrop-blur-sm text-[11px] font-semibold tracking-wide shadow-xs ${badgeClass}`}
+        >
+          {badgeLabelOverride}
+        </span>
+      );
+    }
+
     const effectiveMatch = matchPercent ?? product.tasteMatch;
     if (showMatchBadge && effectiveMatch) {
       return (

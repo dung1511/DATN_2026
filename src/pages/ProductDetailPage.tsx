@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   AlgorithmSettings,
+  CrossSellRecommendationItem,
   InteractionAction,
   InteractionSource,
   Order,
@@ -12,6 +13,7 @@ import { formatVnd, PRODUCTS } from '../data/dauData';
 import { DEFAULT_ALGORITHM_SETTINGS, DynamicCardTag } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
+import { ProductShowcase } from '../components/ProductShowcase';
 
 interface ProductDetailPageProps {
   product: Product;
@@ -43,6 +45,17 @@ interface ProductDetailPageProps {
     source: InteractionSource,
     isRecommended: boolean
   ) => void;
+  onAddCrossSellBundle?: (
+    mainProduct: Product,
+    mainOptions: {
+      size?: string;
+      ice?: string;
+      sugar?: string;
+      unitPrice: number;
+      quantity: number;
+    },
+    extraProducts: Product[]
+  ) => void;
   userName: string;
 }
 
@@ -61,6 +74,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   onAddReview,
   onHelpfulReview,
   onTrackInteraction,
+  onAddCrossSellBundle,
   userName,
 }) => {
   const catalog = products || PRODUCTS;
@@ -84,6 +98,8 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
       reasonLine?: string;
     }[]
   >([]);
+  const [crossSellItems, setCrossSellItems] = useState<CrossSellRecommendationItem[]>([]);
+  const [crossSellLoading, setCrossSellLoading] = useState<boolean>(true);
 
   const mainProductRef = useRef<HTMLDivElement | null>(null);
 
@@ -235,6 +251,55 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     .filter((p): p is Product => Boolean(p))
     .slice(0, 3);
 
+  // Gọi Backend GET /api/recommend/cross-sell/:productId (Co-occurrence trong order_items + Fallback)
+  useEffect(() => {
+    const controller = new AbortController();
+    let mounted = true;
+    setCrossSellLoading(true);
+
+    fetch(`/api/recommend/cross-sell/${encodeURIComponent(product.id)}?limit=3`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted) return;
+        const apiItems = Array.isArray(data?.items)
+          ? (data.items as CrossSellRecommendationItem[]).filter((item) => Boolean(item?.product))
+          : [];
+        if (apiItems.length > 0) {
+          setCrossSellItems(apiItems.slice(0, 3));
+        } else {
+          setCrossSellItems(
+            pairingProducts.map((p) => ({
+              product: p,
+              pairCount: 0,
+              isFallback: true,
+              reason: 'Phối hợp chuẩn vị cùng món chính',
+            }))
+          );
+        }
+      })
+      .catch((err) => {
+        if (!mounted || err?.name === 'AbortError') return;
+        setCrossSellItems(
+          pairingProducts.map((p) => ({
+            product: p,
+            pairCount: 0,
+            isFallback: true,
+            reason: 'Phối hợp chuẩn vị cùng món chính',
+          }))
+        );
+      })
+      .finally(() => {
+        if (mounted) setCrossSellLoading(false);
+      });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [product.id, allOrders.length]);
+
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!reviewText.trim()) return;
@@ -244,7 +309,8 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16">
+    <div className="bg-artisan-tea-pattern min-h-screen w-full">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16">
       {/* Breadcrumb */}
       <nav className="flex items-center gap-2 text-xs sm:text-sm text-on-surface-variant flex-wrap">
         <button
@@ -268,331 +334,157 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
         </span>
       </nav>
 
-      {/* Main Product Grid */}
-      <div ref={mainProductRef} className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
-        {/* Left: Gallery + Commitments */}
-        <div className="lg:col-span-6 space-y-5">
-          <div className="relative rounded-[2.25rem] overflow-hidden bg-surface-container-low shadow-zen border border-outline-variant/40 aspect-square group">
-            <SafeImage
-              src={activeImage}
-              alt={product.name}
-              className="w-full h-full object-cover"
-            />
-            {product.badge && (
-              <span className="absolute top-5 left-5 px-3.5 py-1.5 rounded-full bg-espresso/90 text-[#e6c69f] text-xs font-semibold shadow-sm">
-                {product.badge}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => setZoomOpen(true)}
-              className="absolute bottom-5 right-5 w-11 h-11 rounded-full bg-surface-container-lowest/90 backdrop-blur-md text-espresso hover:text-primary shadow-md flex items-center justify-center transition-transform hover:scale-105 cursor-pointer"
-              title="Phóng to hình ảnh"
-            >
-              <span className="material-symbols-outlined text-[20px]">zoom_in</span>
-            </button>
+      {/* Main Editorial Product Showcase (60% Left Photography + Doodles / 40% Right Editorial Card) */}
+      <div ref={mainProductRef}>
+        <ProductShowcase
+          product={product}
+          gallery={gallery}
+          activeImage={activeImage}
+          onSelectImage={setActiveImage}
+          onOpenZoom={() => setZoomOpen(true)}
+          isWishlisted={isWishlisted}
+          onToggleWishlist={() => onToggleWishlist(product.id)}
+          reviewTotalCount={product.reviewCount + reviews.length}
+          selectedSizeIdx={selectedSizeIdx}
+          onSelectSizeIdx={setSelectedSizeIdx}
+          selectedIce={selectedIce}
+          onSelectIce={setSelectedIce}
+          selectedSugar={selectedSugar}
+          onSelectSugar={setSelectedSugar}
+          quantity={quantity}
+          onChangeQuantity={setQuantity}
+          unitPrice={unitPrice}
+          onAddToCart={(goToCart) =>
+            onAddToCart(
+              product,
+              {
+                size: activeSizeObj?.label,
+                ice: product.isDrinkCustomizable ? selectedIce : undefined,
+                sugar: product.isDrinkCustomizable ? selectedSugar : undefined,
+                unitPrice,
+                quantity,
+              },
+              goToCart
+            )
+          }
+        />
+      </div>
+
+      {/* Mua kèm tiết kiệm / Khách mua món này thường mua kèm */}
+      <section className="bg-surface-container-low/85 rounded-[2rem] p-6 sm:p-8 border border-outline-variant/45 space-y-6">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-outline-variant/40 pb-5">
+          <div>
+            <span className="font-editorial italic text-base text-terracotta block">
+              Mua kèm tiết kiệm · Dựa trên giỏ hàng đồng điệu
+            </span>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-espresso mt-0.5">
+              Khách mua món này thường mua kèm
+            </h2>
           </div>
 
-          {gallery.length > 1 && (
-            <div className="grid grid-cols-4 gap-3">
-              {gallery.slice(0, 4).map((imgUrl, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setActiveImage(imgUrl)}
-                  className={`rounded-2xl overflow-hidden aspect-square border-2 transition-all cursor-pointer ${
-                    activeImage === imgUrl
-                      ? 'border-amber shadow-sm scale-[0.98]'
-                      : 'border-transparent opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <SafeImage
-                    src={imgUrl}
-                    alt={`${product.name} góc ${idx + 1}`}
-                    className="w-full h-full object-cover"
-                  />
-                </button>
-              ))}
-            </div>
+          {!crossSellLoading && crossSellItems.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const extras = crossSellItems.map((item) => item.product);
+                const mainOpts = {
+                  size: activeSizeObj?.label,
+                  ice: product.isDrinkCustomizable ? selectedIce : undefined,
+                  sugar: product.isDrinkCustomizable ? selectedSugar : undefined,
+                  unitPrice,
+                  quantity,
+                };
+                if (onAddCrossSellBundle) {
+                  onAddCrossSellBundle(product, mainOpts, extras);
+                } else {
+                  onAddToCart(product, mainOpts, false);
+                  extras.forEach((p) => {
+                    onTrackInteraction?.(p.id, 'add_to_cart', 'detail', true);
+                    onQuickAdd(p);
+                  });
+                }
+              }}
+              className="px-5 py-3 rounded-full bg-espresso hover:bg-primary text-[#faf4ea] text-xs sm:text-sm font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap self-start md:self-auto"
+            >
+              <span className="material-symbols-outlined text-[18px]">shopping_bag</span>
+              <span>
+                Thêm cả combo vào giỏ (
+                {formatVnd(
+                  unitPrice * quantity +
+                    crossSellItems.reduce((sum, it) => sum + it.product.basePrice, 0)
+                )}
+                )
+              </span>
+            </button>
           )}
+        </div>
 
-          {/* 3 Brand Commitments */}
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              { icon: 'eco', text: '100% tự nhiên' },
-              { icon: 'local_shipping', text: 'Giao nhanh 30p' },
-              { icon: 'recycling', text: 'Ly sinh học xanh' },
-            ].map((c) => (
+        {crossSellLoading && crossSellItems.length === 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5" aria-busy="true">
+            {[0, 1, 2].map((idx) => (
               <div
-                key={c.text}
-                className="p-3.5 rounded-2xl bg-surface-container-low border border-outline-variant/40 flex flex-col items-center text-center gap-1.5"
+                key={idx}
+                className="rounded-2xl bg-surface-container-lowest p-4 border border-outline-variant/35 flex items-center gap-4 animate-pulse"
               >
-                <span className="material-symbols-outlined text-primary text-[20px]">
-                  {c.icon}
-                </span>
-                <span className="text-[11px] font-semibold text-on-surface-variant">{c.text}</span>
+                <div className="w-20 h-20 rounded-xl bg-surface-container-low shrink-0" />
+                <div className="flex-1 space-y-2">
+                  <div className="h-4 w-3/4 rounded bg-surface-container-low" />
+                  <div className="h-3 w-1/2 rounded bg-surface-container-low" />
+                  <div className="h-8 w-28 rounded-full bg-surface-container-low" />
+                </div>
               </div>
             ))}
           </div>
-        </div>
-
-        {/* Right: Info, Sensory Matrix, Variants, CTAs */}
-        <div className="lg:col-span-6 bg-surface-container-lowest rounded-[2.25rem] p-6 sm:p-9 shadow-zen border border-outline-variant/40 space-y-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <span className="font-editorial italic text-base text-terracotta block">
-                {product.subCategories?.length
-                  ? product.subCategories.join(' · ')
-                  : product.subCategory || product.categoryLabel}
-              </span>
-              <h1 className="font-display text-3xl sm:text-4xl font-bold text-espresso mt-0.5 leading-tight">
-                {product.name}
-              </h1>
-            </div>
-            <button
-              type="button"
-              onClick={() => onToggleWishlist(product.id)}
-              className={`w-11 h-11 rounded-full border flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                isWishlisted
-                  ? 'bg-error-container border-error/30 text-error'
-                  : 'border-outline-variant/60 text-on-surface-variant hover:border-amber hover:text-espresso'
-              }`}
-              aria-label="Yêu thích"
-            >
-              <span
-                className={`material-symbols-outlined text-[22px] ${
-                  isWishlisted ? 'fill-icon' : ''
-                }`}
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {crossSellItems.map(({ product: item, pairCount, reason }) => (
+              <article
+                key={item.id}
+                onClick={() => {
+                  onTrackInteraction?.(item.id, 'click', 'detail', true);
+                  onSelectProduct(item.id);
+                }}
+                className="group rounded-2xl bg-surface-container-lowest p-4 border border-outline-variant/45 hover:shadow-zen transition-all flex items-start gap-4 cursor-pointer"
               >
-                favorite
-              </span>
-            </button>
-          </div>
-
-          {/* Rating & Price */}
-          <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-outline-variant/35">
-            <div className="flex items-center gap-2 text-sm">
-              <div className="flex items-center text-amber">
-                <span className="material-symbols-outlined fill-icon text-[18px]">star</span>
-                <span className="font-mono-num font-bold text-espresso ml-1">
-                  {product.rating.toFixed(1)}
-                </span>
-              </div>
-              <span className="text-on-surface-variant">
-                ({product.reviewCount + reviews.length} đánh giá)
-              </span>
-              {product.soldCountLabel && (
-                <>
-                  <span className="text-outline">·</span>
-                  <span className="text-primary font-medium">{product.soldCountLabel}</span>
-                </>
-              )}
-            </div>
-
-            <div className="font-mono-num text-2xl sm:text-3xl font-bold text-espresso">
-              {formatVnd(unitPrice)}
-            </div>
-          </div>
-
-          <p className="font-prose text-sm sm:text-base text-on-surface-variant leading-relaxed">
-            {product.description}
-          </p>
-
-          {/* Sensory Tasting Matrix */}
-          {product.sensoryNotes && product.sensoryNotes.length > 0 && (
-            <div className="p-4 sm:p-5 rounded-2xl bg-surface-container-low border border-outline-variant/35 space-y-3">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-terracotta">
-                <span className="material-symbols-outlined text-[16px]">spa</span>
-                <span>Bảng hương vị đặc trưng</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {product.sensoryNotes.map((note) => (
-                  <div key={note.label} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-espresso">{note.label}</span>
-                      <span className="font-editorial italic text-sm text-primary">
-                        {note.levelLabel}
-                      </span>
-                    </div>
-                    <div className="flex gap-1">
-                      {[1, 2, 3, 4, 5].map((step) => (
-                        <span
-                          key={step}
-                          className={`h-1.5 flex-1 rounded-full ${
-                            step <= note.level ? 'bg-amber' : 'bg-outline-variant/45'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Customizations for Drinks */}
-          {product.isDrinkCustomizable && (
-            <div className="space-y-5">
-              {product.sizes && (
-                <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-secondary block">
-                    Chọn kích cỡ
-                  </label>
-                  <div className="grid grid-cols-3 gap-2.5">
-                    {product.sizes.map((sz, idx) => (
-                      <button
-                        key={sz.code}
-                        type="button"
-                        onClick={() => setSelectedSizeIdx(idx)}
-                        className={`py-2.5 px-3 rounded-2xl border text-center transition-all cursor-pointer ${
-                          selectedSizeIdx === idx
-                            ? 'bg-espresso border-espresso text-[#faf4ea] font-bold shadow-xs'
-                            : 'border-outline-variant/60 text-on-surface-variant hover:border-amber'
-                        }`}
-                      >
-                        <div className="text-xs sm:text-sm">{sz.label}</div>
-                        <div className="font-mono-num text-xs mt-0.5">{formatVnd(sz.price)}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-secondary block">
-                    Lượng đá
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {['30% đá', '70% đá', '100% đá'].map((iceOpt) => (
-                      <button
-                        key={iceOpt}
-                        type="button"
-                        onClick={() => setSelectedIce(iceOpt)}
-                        className={`px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                          selectedIce === iceOpt
-                            ? 'bg-primary text-on-primary border-primary'
-                            : 'border-outline-variant/50 text-on-surface-variant hover:bg-surface-container-low'
-                        }`}
-                      >
-                        {iceOpt}
-                      </button>
-                    ))}
-                  </div>
+                <div className="w-20 h-20 rounded-xl overflow-hidden bg-surface-container-low shrink-0">
+                  <SafeImage
+                    src={item.image}
+                    alt={item.name}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
                 </div>
 
-                <div className="space-y-2">
-                  <label className="text-xs font-bold uppercase tracking-wider text-secondary block">
-                    Độ ngọt
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {['0% đường', '50% đường', '100% đường'].map((sugarOpt) => (
-                      <button
-                        key={sugarOpt}
-                        type="button"
-                        onClick={() => setSelectedSugar(sugarOpt)}
-                        className={`px-3.5 py-2 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
-                          selectedSugar === sugarOpt
-                            ? 'bg-primary text-on-primary border-primary'
-                            : 'border-outline-variant/50 text-on-surface-variant hover:bg-surface-container-low'
-                        }`}
-                      >
-                        {sugarOpt}
-                      </button>
-                    ))}
+                <div className="flex-1 min-w-0 flex flex-col justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-espresso group-hover:text-primary transition-colors line-clamp-1">
+                      {item.name}
+                    </h3>
+                    <p className="text-[11px] text-terracotta font-medium mt-0.5 line-clamp-1">
+                      {pairCount > 0 ? `Đã mua chung ${pairCount} lần` : reason}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="font-mono-num text-sm font-bold text-espresso">
+                      {formatVnd(item.basePrice)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTrackInteraction?.(item.id, 'add_to_cart', 'detail', true);
+                        onQuickAdd(item);
+                      }}
+                      className="min-h-[36px] px-3 py-1.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      + Thêm vào giỏ
+                    </button>
                   </div>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* Quantity & CTAs */}
-          <div className="pt-2 space-y-3">
-            <div className="flex items-center gap-4">
-              <div className="inline-flex items-center rounded-full border border-outline-variant/60 bg-surface-container-low p-1">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="w-9 h-9 rounded-full hover:bg-surface-container-lowest flex items-center justify-center text-espresso cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]">remove</span>
-                </button>
-                <span className="font-mono-num w-10 text-center font-bold text-sm">{quantity}</span>
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => q + 1)}
-                  className="w-9 h-9 rounded-full hover:bg-surface-container-lowest flex items-center justify-center text-espresso cursor-pointer"
-                >
-                  <span className="material-symbols-outlined text-[18px]">add</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onAddToCart(
-                    product,
-                    {
-                      size: activeSizeObj?.label,
-                      ice: product.isDrinkCustomizable ? selectedIce : undefined,
-                      sugar: product.isDrinkCustomizable ? selectedSugar : undefined,
-                      unitPrice,
-                      quantity,
-                    },
-                    false
-                  )
-                }
-                className="flex-1 py-3.5 px-6 rounded-full bg-espresso text-[#faf4ea] font-semibold text-sm sm:text-base hover:bg-primary transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[20px]">add_shopping_cart</span>
-                <span>Thêm vào giỏ ({formatVnd(unitPrice * quantity)})</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() =>
-                onAddToCart(
-                  product,
-                  {
-                    size: activeSizeObj?.label,
-                    ice: product.isDrinkCustomizable ? selectedIce : undefined,
-                    sugar: product.isDrinkCustomizable ? selectedSugar : undefined,
-                    unitPrice,
-                    quantity,
-                  },
-                  true
-                )
-              }
-              className="w-full py-3.5 px-6 rounded-full bg-amber text-espresso font-bold text-sm hover:bg-amber-soft transition-colors cursor-pointer"
-            >
-              Mua ngay &amp; Thanh toán
-            </button>
+              </article>
+            ))}
           </div>
-        </div>
-      </div>
-
-      {/* Frequently Bought Together */}
-      <section className="space-y-6">
-        <div>
-          <span className="font-editorial italic text-base text-terracotta">
-            Thưởng thức trọn vẹn
-          </span>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-espresso mt-0.5">
-            Khách hàng thường mua kèm
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {pairingProducts.map((p) => (
-            <ProductCard
-              key={p.id}
-              product={p}
-              onSelectProduct={onSelectProduct}
-              onQuickAdd={onQuickAdd}
-              compact
-            />
-          ))}
-        </div>
+        )}
       </section>
 
       {/* Customer Reviews */}
@@ -768,6 +660,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };

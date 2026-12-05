@@ -16,6 +16,10 @@ interface AuthPageProps {
     isNewRegistration?: boolean;
     provider?: 'phone' | 'google' | 'facebook';
   }) => void;
+  onStaffAuthSuccess?: (
+    staffUser: { id: string; name: string; phone: string; role: 'staff' | 'admin' },
+    token: string
+  ) => void;
   onNavigate: (route: ScreenRoute) => void;
 }
 
@@ -28,12 +32,18 @@ function isValidVnPhone(raw: string): boolean {
   return /^0\d{9}$/.test(digits);
 }
 
-export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }) => {
+export const AuthPage: React.FC<AuthPageProps> = ({
+  onLoginSuccess,
+  onStaffAuthSuccess,
+  onNavigate,
+}) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [needsStaffSetup, setNeedsStaffSetup] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [errors, setErrors] = useState<{
     fullName?: string;
@@ -43,10 +53,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }
 
   const switchMode = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
+    setNeedsStaffSetup(false);
     setErrors({});
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const nextErrors: { fullName?: string; phone?: string; password?: string } = {};
     const normalizedPhone = normalizePhone(phone);
@@ -55,8 +66,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }
       if (fullName.trim().length < 2) {
         nextErrors.fullName = 'Vui lòng nhập họ và tên đầy đủ (tối thiểu 2 ký tự).';
       }
-      if (normalizedPhone === ADMIN_CREDENTIALS.phone) {
-        nextErrors.phone = 'Số điện thoại này thuộc tài khoản quản trị hệ thống.';
+      if (normalizedPhone === ADMIN_CREDENTIALS.phone || normalizedPhone === '0909999999') {
+        nextErrors.phone = 'Số điện thoại này thuộc tài khoản nội bộ hệ thống.';
       }
     }
 
@@ -79,6 +90,45 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }
     }
 
     setErrors({});
+
+    // Tài khoản nhân viên (0909999999) xác thực trực tiếp qua Server API
+    if (mode === 'login' && normalizedPhone === '0909999999' && onStaffAuthSuccess) {
+      setSubmitting(true);
+      try {
+        const endpoint = needsStaffSetup
+          ? '/api/auth/staff-setup'
+          : '/api/auth/staff-login';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: normalizedPhone, password }),
+        });
+        const data = await res.json();
+        if (res.status === 428 && data.needsSetup) {
+          setNeedsStaffSetup(true);
+          setErrors({
+            password:
+              'Môi trường chạy thử chưa có mật khẩu nhân viên — nhập mật khẩu bạn muốn đặt (tối thiểu 6 ký tự) rồi bấm Tiếp tục để kích hoạt.',
+          });
+          return;
+        }
+        if (!res.ok || !data.token || !data.user) {
+          setErrors({
+            password: data.error || 'Mật khẩu nhân viên không chính xác.',
+          });
+          return;
+        }
+        setNeedsStaffSetup(false);
+        onStaffAuthSuccess(data.user, data.token);
+        return;
+      } catch {
+        setErrors({ password: 'Không thể kết nối máy chủ để xác thực nhân viên.' });
+        return;
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     onLoginSuccess({
       phone: normalizedPhone,
       password,
@@ -90,6 +140,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }
 
   const handleQuickDemoFill = () => {
     setMode('login');
+    setNeedsStaffSetup(false);
     setPhone('0908123456');
     setPassword('dauzen123');
     setErrors({});
@@ -297,11 +348,36 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onLoginSuccess, onNavigate }
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] font-bold text-sm transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2 mt-2"
+              disabled={submitting}
+              className="w-full py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] font-bold text-sm transition-all shadow-xs cursor-pointer flex items-center justify-center gap-2 mt-2 disabled:opacity-60"
             >
-              <span>Tiếp tục</span>
+              <span>
+                {submitting
+                  ? 'Đang xác thực...'
+                  : needsStaffSetup
+                  ? 'Kích hoạt tài khoản Nhân viên'
+                  : 'Tiếp tục'}
+              </span>
               <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
             </button>
+
+            {mode === 'login' && (
+              <p className="text-[11px] text-center text-on-surface-variant pt-1">
+                Quầy nhân viên: đăng nhập bằng SĐT{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPhone('0909999999');
+                    setPassword('');
+                    setErrors({});
+                  }}
+                  className="font-mono-num font-bold text-primary hover:underline cursor-pointer"
+                >
+                  0909999999
+                </button>{' '}
+                để vào Staff Dashboard.
+              </p>
+            )}
           </form>
 
           {/* Divider */}

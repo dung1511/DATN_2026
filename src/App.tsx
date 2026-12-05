@@ -60,6 +60,10 @@ import { AccountPortalPage } from './pages/AccountPortalPage';
 import { AboutPage, ContactPage } from './pages/AboutAndContactPages';
 import { AuthPage } from './pages/AuthPage';
 import { AdminPage } from './pages/AdminPage';
+import { StaffDashboard } from './pages/StaffDashboard';
+import { OrderActivityPage } from './pages/OrderActivityPage';
+import { SwipeCardsPage } from './pages/SwipeCardsPage';
+import { ORDER_STATUS_META } from './utils/orderStatus';
 
 const STORAGE_KEY = 'dau_tea_app_state_v3';
 const ADMIN_STORE_KEY = 'dau_tea_admin_store_v1';
@@ -81,9 +85,52 @@ function getOrCreateGuestSessionId(): string {
   }
 }
 
+function getInitialMenuRouteFromUrl(): {
+  route: ScreenRoute;
+  category: 'all' | ProductCategory;
+  activityOrderId: string | null;
+} {
+  try {
+    const pathname = window.location.pathname || '/';
+    const params = new URLSearchParams(window.location.search);
+    if (pathname.startsWith('/staff')) {
+      return { route: 'staff', category: 'all', activityOrderId: null };
+    }
+    if (pathname.startsWith('/swipe')) {
+      return { route: 'swipe', category: 'all', activityOrderId: null };
+    }
+    if (pathname.startsWith('/for-you')) {
+      return { route: 'for-you', category: 'all', activityOrderId: null };
+    }
+    if (pathname.startsWith('/activity')) {
+      const rest = pathname.replace(/^\/activity\/?/, '').trim();
+      const decoded = rest ? decodeURIComponent(rest) : null;
+      return { route: 'activity', category: 'all', activityOrderId: decoded };
+    }
+    const cat = params.get('category');
+    const isValidCat =
+      cat === 'drinks' || cat === 'pastries' || cat === 'tea-gifts' || cat === 'accessories';
+    if (pathname.startsWith('/menu') || isValidCat) {
+      return {
+        route: 'menu',
+        category: isValidCat ? cat : 'all',
+        activityOrderId: null,
+      };
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+  return { route: 'home', category: 'all', activityOrderId: null };
+}
+
 export default function App() {
-  const [route, setRoute] = useState<ScreenRoute>('home');
-  const [menuCategory, setMenuCategory] = useState<'all' | ProductCategory>('all');
+  const initialMenuNav = getInitialMenuRouteFromUrl();
+  const [route, setRoute] = useState<ScreenRoute>(initialMenuNav.route);
+  const [menuCategory, setMenuCategory] = useState<'all' | ProductCategory>(initialMenuNav.category);
+  const [activityOrderId, setActivityOrderId] = useState<string | null>(
+    initialMenuNav.activityOrderId
+  );
+  const [staffToken, setStaffToken] = useState<string | null>(null);
   const [selectedProductId, setSelectedProductId] = useState<string>('tra-dao-cam-sa');
 
   const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
@@ -283,6 +330,25 @@ export default function App() {
     }).catch(() => undefined);
   }, [products, allStoreOrders, managedCustomers, user]);
 
+  // Đồng bộ danh sách đơn mới nhất từ Backend khi vào Admin hoặc Lịch sử đơn
+  useEffect(() => {
+    if (route !== 'admin' && route !== 'account-orders') return;
+    fetch('/api/orders')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!data || !Array.isArray(data.orders) || data.orders.length === 0) return;
+        const serverOrders = data.orders as Order[];
+        const serverMap = new Map(serverOrders.map((o) => [o.id, o]));
+        setAllStoreOrders((prev) => {
+          const mergedIds = new Set(serverOrders.map((o) => o.id));
+          const extraLocal = prev.filter((o) => !mergedIds.has(o.id));
+          return [...serverOrders, ...extraLocal];
+        });
+        setOrders((prev) => prev.map((o) => serverMap.get(o.id) || o));
+      })
+      .catch(() => undefined);
+  }, [route]);
+
   // Gộp log hành vi Guest -> User thực (CHỈ gộp/khử trùng bảng `interactions`, tuyệt đối KHÔNG đụng tới giỏ hàng thực tế)
   const mergeGuestSession = useCallback(
     (targetUserId: string) => {
@@ -372,14 +438,80 @@ export default function App() {
     [user.isSignedIn, user.id, guestSessionId]
   );
 
-  const navigate = useCallback((nextRoute: ScreenRoute) => {
-    setRoute(nextRoute);
+  const navigate = useCallback(
+    (nextRoute: ScreenRoute) => {
+      setRoute(nextRoute);
+      if (nextRoute === 'menu') {
+        setMenuCategory('all');
+        try {
+          window.history.replaceState(null, '', '/menu');
+        } catch {
+          // ignore
+        }
+      } else if (nextRoute === 'staff') {
+        try {
+          window.history.replaceState(null, '', '/staff');
+        } catch {
+          // ignore
+        }
+      } else if (nextRoute === 'activity') {
+        const targetId = activityOrderId || orders[0]?.id || allStoreOrders[0]?.id || null;
+        if (targetId && !activityOrderId) {
+          setActivityOrderId(targetId);
+        }
+        try {
+          window.history.replaceState(
+            null,
+            '',
+            targetId ? `/activity/${encodeURIComponent(targetId)}` : '/activity'
+          );
+        } catch {
+          // ignore
+        }
+      } else if (nextRoute === 'swipe') {
+        try {
+          window.history.replaceState(null, '', '/swipe');
+        } catch {
+          // ignore
+        }
+      } else if (nextRoute === 'for-you') {
+        try {
+          window.history.replaceState(null, '', '/for-you');
+        } catch {
+          // ignore
+        }
+      } else if (nextRoute === 'home') {
+        try {
+          window.history.replaceState(null, '', '/');
+        } catch {
+          // ignore
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [activityOrderId, allStoreOrders, orders]
+  );
+
+  const handleNavigateActivity = useCallback((orderId: string) => {
+    setActivityOrderId(orderId);
+    setRoute('activity');
+    try {
+      window.history.replaceState(null, '', `/activity/${encodeURIComponent(orderId)}`);
+    } catch {
+      // ignore
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
   const handleNavigateMenuCategory = useCallback((cat: 'all' | ProductCategory) => {
     setMenuCategory(cat);
     setRoute('menu');
+    try {
+      const nextUrl = cat === 'all' ? '/menu' : `/menu?category=${cat}`;
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // ignore
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
@@ -657,6 +789,102 @@ export default function App() {
     [openSideCartForProduct]
   );
 
+  const handleAddCrossSellBundle = useCallback(
+    (
+      mainProduct: Product,
+      mainOptions: {
+        size?: string;
+        ice?: string;
+        sugar?: string;
+        unitPrice: number;
+        quantity: number;
+      },
+      extraProducts: Product[]
+    ) => {
+      trackInteraction(mainProduct.id, 'add_to_cart', 'detail', false);
+      extraProducts.forEach((p) => {
+        trackInteraction(p.id, 'add_to_cart', 'detail', true);
+      });
+
+      setCart((prev) => {
+        const next = [...prev];
+        const mainKey = [
+          mainProduct.id,
+          mainOptions.size || 'Std',
+          mainOptions.ice || '',
+          mainOptions.sugar || '',
+        ]
+          .filter(Boolean)
+          .join('__');
+
+        const mainIdx = next.findIndex((i) => i.cartKey === mainKey);
+        if (mainIdx !== -1) {
+          next[mainIdx] = {
+            ...next[mainIdx],
+            quantity: next[mainIdx].quantity + mainOptions.quantity,
+          };
+        } else {
+          next.push({
+            cartKey: mainKey,
+            productId: mainProduct.id,
+            name: mainProduct.name,
+            image: mainProduct.image,
+            unitPrice: mainOptions.unitPrice,
+            quantity: mainOptions.quantity,
+            size: mainOptions.size,
+            ice: mainOptions.ice,
+            sugar: mainOptions.sugar,
+          });
+        }
+
+        for (const extra of extraProducts) {
+          const defaultSize = extra.sizes ? extra.sizes[1] || extra.sizes[0] : undefined;
+          const unitPrice = defaultSize ? defaultSize.price : extra.basePrice;
+          const size = defaultSize?.label;
+          const ice = extra.isDrinkCustomizable ? '70% đá' : undefined;
+          const sugar = extra.isDrinkCustomizable ? '50% đường' : undefined;
+          const extraKey = [extra.id, size || 'Std', ice || '', sugar || '']
+            .filter(Boolean)
+            .join('__');
+
+          const exIdx = next.findIndex((i) => i.cartKey === extraKey);
+          if (exIdx !== -1) {
+            next[exIdx] = {
+              ...next[exIdx],
+              quantity: next[exIdx].quantity + 1,
+            };
+          } else {
+            next.push({
+              cartKey: extraKey,
+              productId: extra.id,
+              name: extra.name,
+              image: extra.image,
+              unitPrice,
+              quantity: 1,
+              size,
+              ice,
+              sugar,
+            });
+          }
+        }
+        return next;
+      });
+
+      const bundleSum =
+        mainOptions.unitPrice * mainOptions.quantity +
+        extraProducts.reduce((sum, p) => {
+          const defaultSize = p.sizes ? p.sizes[1] || p.sizes[0] : undefined;
+          return sum + (defaultSize ? defaultSize.price : p.basePrice);
+        }, 0);
+
+      openSideCartForProduct(
+        mainProduct,
+        `Combo ${1 + extraProducts.length} món · ${bundleSum.toLocaleString('vi-VN')}đ`
+      );
+    },
+    [openSideCartForProduct, trackInteraction]
+  );
+
   const handleUpdateQty = useCallback((cartKey: string, delta: number) => {
     setCart((prev) =>
       prev
@@ -755,18 +983,26 @@ export default function App() {
       earnedPoints: number;
       deliverySpeedNote?: string;
       pointsUsed?: number;
-    }) => {
+    }): string | void => {
       if (cart.length === 0) return;
 
-      const orderNumber = Math.floor(1025 + orders.length);
+      const orderNumber = Math.floor(1025 + allStoreOrders.length + orders.length);
       const newOrderId = `#DAU${orderNumber}`;
+      const nowIso = new Date().toISOString();
 
       const newOrder: Order = {
         id: newOrderId,
         userId: user.id,
         date: buildOrderDate(),
-        status: 'delivered',
-        statusLabel: 'Đã xác nhận & Đang pha chế',
+        status: 'pending',
+        statusLabel: ORDER_STATUS_META.pending.label,
+        timeline: [
+          {
+            status: 'pending',
+            time: nowIso,
+            message: 'Đơn hàng đã được tạo, chờ nhân viên xác nhận',
+          },
+        ],
         items: cart.map((item) => ({
           productId: item.productId,
           name: item.name,
@@ -797,6 +1033,7 @@ export default function App() {
       };
 
       setOrders((prev) => [newOrder, ...prev]);
+      setActivityOrderId(newOrderId);
       recordOrderForAdmin(newOrder, payload.earnedPoints, payload.pointsUsed || 0);
       setCart([]);
       setGuestReceipt(null);
@@ -814,8 +1051,9 @@ export default function App() {
         orderId: newOrderId,
         keyId: Date.now(),
       });
+      return newOrderId;
     },
-    [cart, orders.length, recordOrderForAdmin, user.id]
+    [allStoreOrders.length, cart, orders.length, recordOrderForAdmin, user.id]
   );
 
   const handleCheckoutGuestCreateMember = useCallback(
@@ -831,14 +1069,15 @@ export default function App() {
       total: number;
       earnedPoints: number;
       deliverySpeedNote?: string;
-    }) => {
+    }): string | void => {
       if (cart.length === 0) return;
 
       const isDemoReturningPhone = payload.guestPhone === '0908123456';
       const createdUserId = isDemoReturningPhone ? 'cus-01' : `usr-${Date.now()}`;
       const baseOrders = isDemoReturningPhone ? orders : [];
-      const orderNumber = Math.floor(1025 + baseOrders.length);
+      const orderNumber = Math.floor(1025 + allStoreOrders.length + baseOrders.length);
       const newOrderId = `#DAU${orderNumber}`;
+      const nowIso = new Date().toISOString();
 
       const newAddress: Address = {
         id: `addr-${Date.now()}`,
@@ -855,8 +1094,15 @@ export default function App() {
         id: newOrderId,
         userId: createdUserId,
         date: buildOrderDate(),
-        status: 'delivered',
-        statusLabel: 'Đã xác nhận & Đang pha chế',
+        status: 'pending',
+        statusLabel: ORDER_STATUS_META.pending.label,
+        timeline: [
+          {
+            status: 'pending',
+            time: nowIso,
+            message: 'Đơn hàng đã được tạo, chờ nhân viên xác nhận',
+          },
+        ],
         items: cart.map((item) => ({
           productId: item.productId,
           name: item.name,
@@ -888,6 +1134,7 @@ export default function App() {
 
       setAddresses((prev) => [newAddress, ...prev.map((a) => ({ ...a, isDefault: false }))]);
       setOrders([newOrder, ...baseOrders]);
+      setActivityOrderId(newOrderId);
       mergeGuestSession(createdUserId);
       recordOrderForAdmin(newOrder, payload.earnedPoints, 0);
       setCart([]);
@@ -912,8 +1159,9 @@ export default function App() {
         orderId: newOrderId,
         keyId: Date.now(),
       });
+      return newOrderId;
     },
-    [cart, mergeGuestSession, orders, recordOrderForAdmin]
+    [allStoreOrders.length, cart, mergeGuestSession, orders, recordOrderForAdmin]
   );
 
   const handleCheckoutGuestOnly = useCallback(
@@ -924,15 +1172,24 @@ export default function App() {
       paymentMethod: string;
       total: number;
       itemCount: number;
-    }) => {
+      deliverySpeedNote?: string;
+    }): string | void => {
       if (cart.length === 0) return;
       const guestOrderCode = `#GUEST${Math.floor(1000 + Math.random() * 8999)}`;
       const guestSubtotal = cart.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
+      const nowIso = new Date().toISOString();
       const guestOrder: Order = {
         id: guestOrderCode,
         date: buildOrderDate(),
-        status: 'delivered',
-        statusLabel: 'Đã xác nhận (Khách vãng lai)',
+        status: 'pending',
+        statusLabel: ORDER_STATUS_META.pending.label,
+        timeline: [
+          {
+            status: 'pending',
+            time: nowIso,
+            message: 'Đơn hàng đã được tạo, chờ nhân viên xác nhận',
+          },
+        ],
         items: cart.map((item) => ({
           productId: item.productId,
           name: item.name,
@@ -958,7 +1215,9 @@ export default function App() {
         recipientName: payload.guestName,
         recipientPhone: payload.guestPhone,
         deliveryAddress: payload.guestStreet,
+        deliverySpeedNote: payload.deliverySpeedNote,
       };
+      setActivityOrderId(guestOrderCode);
       recordOrderForAdmin(guestOrder, 0, 0);
       setCart([]);
       setGuestReceipt({
@@ -971,8 +1230,9 @@ export default function App() {
         itemCount: payload.itemCount,
       });
       setSnackbarMessage(
-        `Đặt đơn ${guestOrderCode} thành công (Khách vãng lai). DAU sẽ gọi xác nhận sớm!`
+        `Đặt đơn ${guestOrderCode} đã gửi đến quán. Nhân viên sẽ xác nhận trong giây lát!`
       );
+      return guestOrderCode;
     },
     [cart, recordOrderForAdmin]
   );
@@ -1221,7 +1481,29 @@ export default function App() {
     [managedCustomers, mergeGuestSession, navigate, orders.length, user.name]
   );
 
+  const handleStaffAuthSuccess = useCallback(
+    (
+      staffUser: { id: string; name: string; phone: string; role: 'staff' | 'admin' },
+      token: string
+    ) => {
+      setStaffToken(token);
+      setUser((prev) => ({
+        ...prev,
+        id: staffUser.id,
+        role: staffUser.role,
+        name: staffUser.name,
+        phone: staffUser.phone,
+        tier: 'Nhân viên DAU Tea',
+        isSignedIn: true,
+      }));
+      setSnackbarMessage(`Xin chào ${staffUser.name} — Đang mở Staff Dashboard.`);
+      navigate('staff');
+    },
+    [navigate]
+  );
+
   const handleSignOut = useCallback(() => {
+    setStaffToken(null);
     setUser((prev) => ({
       ...prev,
       role: 'customer',
@@ -1234,6 +1516,7 @@ export default function App() {
     setSnackbarMessage('Đã đăng xuất — đang hiển thị giao diện Khách vãng lai.');
     if (
       route === 'admin' ||
+      route === 'staff' ||
       route === 'account-profile' ||
       route === 'account-orders' ||
       route === 'account-addresses'
@@ -1256,14 +1539,20 @@ export default function App() {
     setProducts((prev) => prev.filter((p) => p.id !== productId));
   }, []);
 
+  const handleSyncOrderLocally = useCallback((updatedOrder: Order) => {
+    setAllStoreOrders((prev) => {
+      const exists = prev.some((o) => o.id === updatedOrder.id);
+      if (!exists) return [updatedOrder, ...prev];
+      return prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o));
+    });
+    setOrders((prev) =>
+      prev.map((o) => (o.id === updatedOrder.id ? updatedOrder : o))
+    );
+  }, []);
+
   const handleUpdateOrderStatusAdmin = useCallback(
     (orderId: string, status: OrderStatus) => {
-      const statusLabelMap: Record<OrderStatus, string> = {
-        delivered: 'Đã giao thành công',
-        processing: 'Đang pha chế & Giao hàng',
-        cancelled: 'Đã hủy bởi quản trị',
-      };
-      const nextLabel = statusLabelMap[status];
+      const nextLabel = ORDER_STATUS_META[status]?.label || status;
       setAllStoreOrders((prev) =>
         prev.map((o) =>
           o.id === orderId ? { ...o, status, statusLabel: nextLabel } : o
@@ -1305,10 +1594,12 @@ export default function App() {
   );
 
   const isAdminWorkspace = route === 'admin' && user.isSignedIn && user.role === 'admin';
+  const isStaffWorkspace = route === 'staff';
+  const isBackofficeWorkspace = isAdminWorkspace || isStaffWorkspace;
 
   return (
     <div className="min-h-screen flex flex-col bg-zen-beige text-on-surface">
-      {!isAdminWorkspace && (
+      {!isBackofficeWorkspace && (
         <Navbar
           currentRoute={route}
           onNavigate={navigate}
@@ -1356,12 +1647,15 @@ export default function App() {
           <MenuPage
             products={products}
             user={user}
+            guestSessionId={guestSessionId}
             orders={orders}
             allOrders={allStoreOrders}
             algorithmSettings={algorithmSettings}
             initialCategory={menuCategory}
             onCategoryChange={setMenuCategory}
+            onNavigate={navigate}
             onSelectProduct={handleSelectProduct}
+            onOpenProductDetail={handleOpenProductDetailPage}
             onQuickAdd={handleQuickAdd}
             onTrackInteraction={trackInteraction}
           />
@@ -1376,21 +1670,9 @@ export default function App() {
         {route === 'for-you' && (
           <ForYouPage
             user={user}
-            cart={cart}
-            orders={orders}
+            guestSessionId={guestSessionId}
             onSelectProduct={handleSelectProduct}
             onQuickAdd={handleQuickAdd}
-            onAddConfiguredProduct={(product, opts) =>
-              handleAddToCart(product, opts, false)
-            }
-            onAddCombo={handleAddCombo}
-            onUpdateTasteTags={(tags) => {
-              setUser((prev) => ({ ...prev, tasteTags: tags }));
-              setManagedCustomers((prev) =>
-                prev.map((c) => (c.id === user.id ? { ...c, tasteTags: tags } : c))
-              );
-              setSnackbarMessage('Đã cập nhật từ khóa vị giác cá nhân!');
-            }}
             onUpdateTastePreferences={async (prefs: TastePreferences, silent = false) => {
               setUser((prev) => ({
                 ...prev,
@@ -1406,7 +1688,8 @@ export default function App() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                  userId: user.id,
+                  userId: user.isSignedIn ? user.id : guestSessionId,
+                  sessionId: guestSessionId,
                   tastePreferences: prefs,
                   tasteTags: user.tasteTags,
                 }),
@@ -1416,18 +1699,63 @@ export default function App() {
               }
             }}
             onNavigate={navigate}
-            onDemoCrossSellToast={() => {
-              setLastAddedProduct(products[0] || PRODUCTS[0]);
-              setLastAddedNote('Gợi ý kèm từ AI DAU');
-              setSideCartOpen(true);
+            onOpenAuth={() => navigate('auth')}
+            onTrackInteraction={trackInteraction}
+          />
+        )}
+
+        {route === 'swipe' && (
+          <SwipeCardsPage
+            user={user}
+            guestSessionId={guestSessionId}
+            onNavigate={navigate}
+            onSwipeRecorded={(productId, action) => {
+              const actorId = user.isSignedIn ? user.id : guestSessionId;
+              const event: InteractionEvent = {
+                id: `int-swipe-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+                user_id: actorId,
+                product_id: productId,
+                action,
+                source: 'swipe',
+                is_recommended: true,
+                timestamp: new Date().toISOString(),
+              };
+              setInteractions((prev) => [event, ...prev].slice(0, 1200));
             }}
-            onDemoPostPurchaseToast={() =>
-              setPostPurchaseToast({
-                visible: true,
-                orderId: orders[0]?.id || '#DAU1024',
-                keyId: Date.now(),
-              })
-            }
+            onApplyTasteProfile={(inferredTags, inferredPrefs) => {
+              const nextTags =
+                inferredTags.length > 0 ? inferredTags : user.tasteTags;
+              const nextPrefs = inferredPrefs || user.tastePreferences;
+              setUser((prev) => ({
+                ...prev,
+                tasteTags: nextTags,
+                tastePreferences: nextPrefs,
+                onboardingCompleted: true,
+              }));
+              if (user.isSignedIn && user.id) {
+                setManagedCustomers((prev) =>
+                  prev.map((c) =>
+                    c.id === user.id
+                      ? {
+                          ...c,
+                          tasteTags: nextTags,
+                          tastePreferences: nextPrefs,
+                        }
+                      : c
+                  )
+                );
+                fetch('/api/user/preferences', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    userId: user.id,
+                    tasteTags: nextTags,
+                    tastePreferences: nextPrefs,
+                  }),
+                }).catch(() => undefined);
+              }
+              setSnackbarMessage('Đã ghi nhận gu của bạn! Hãy xem gợi ý mới.');
+            }}
           />
         )}
 
@@ -1441,6 +1769,7 @@ export default function App() {
             reviews={reviewsByProduct[activeProduct.id] || []}
             onToggleWishlist={handleToggleWishlist}
             onAddToCart={handleAddToCart}
+            onAddCrossSellBundle={handleAddCrossSellBundle}
             onSelectProduct={handleSelectProduct}
             onQuickAdd={handleQuickAdd}
             onNavigate={navigate}
@@ -1464,9 +1793,33 @@ export default function App() {
             onQuickAdd={handleQuickAdd}
             onSelectProduct={handleSelectProduct}
             onNavigate={navigate}
+            onOpenActivity={handleNavigateActivity}
             onCheckoutMember={handleCheckoutMember}
             onCheckoutGuestCreateMember={handleCheckoutGuestCreateMember}
             onCheckoutGuestOnly={handleCheckoutGuestOnly}
+          />
+        )}
+
+        {route === 'activity' && (
+          <OrderActivityPage
+            orderId={activityOrderId}
+            fallbackOrders={orders.length > 0 ? orders : allStoreOrders}
+            onSelectOrderId={handleNavigateActivity}
+            onSyncOrder={handleSyncOrderLocally}
+            onNavigate={navigate}
+          />
+        )}
+
+        {isStaffWorkspace && (
+          <StaffDashboard
+            user={user}
+            staffToken={staffToken}
+            onStaffAuthenticated={handleStaffAuthSuccess}
+            onClearStaffToken={() => setStaffToken(null)}
+            onOrderUpdated={handleSyncOrderLocally}
+            onNavigate={navigate}
+            onSignOut={handleSignOut}
+            onNotify={(msg) => setSnackbarMessage(msg)}
           />
         )}
 
@@ -1496,7 +1849,11 @@ export default function App() {
             (route === 'account-profile' ||
               route === 'account-orders' ||
               route === 'account-addresses'))) && (
-          <AuthPage onLoginSuccess={handleAuthSuccess} onNavigate={navigate} />
+          <AuthPage
+            onLoginSuccess={handleAuthSuccess}
+            onStaffAuthSuccess={handleStaffAuthSuccess}
+            onNavigate={navigate}
+          />
         )}
 
         {user.isSignedIn &&
@@ -1525,12 +1882,13 @@ export default function App() {
               onSetDefaultAddress={handleSetDefaultAddress}
               onSelectProduct={handleSelectProduct}
               onQuickAdd={handleQuickAdd}
+              onOpenActivity={handleNavigateActivity}
               onNotify={(msg) => setSnackbarMessage(msg)}
             />
           )}
       </main>
 
-      {!isAdminWorkspace && (
+      {!isBackofficeWorkspace && (
         <Footer
           onNavigate={navigate}
           onNavigateMenuCategory={handleNavigateMenuCategory}
@@ -1539,13 +1897,13 @@ export default function App() {
       )}
 
       <FloatingCartBar
-        visible={!isAdminWorkspace && route !== 'cart' && route !== 'auth'}
+        visible={!isBackofficeWorkspace && route !== 'cart' && route !== 'auth' && route !== 'activity'}
         totalCount={totalCartCount}
         totalAmount={totalCartAmount}
         onOpenCart={() => navigate('cart')}
       />
 
-      {!isAdminWorkspace && (
+      {!isBackofficeWorkspace && (
         <MobileBottomNav
           currentRoute={route}
           onNavigate={navigate}

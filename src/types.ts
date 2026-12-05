@@ -3,11 +3,14 @@ export type ScreenRoute =
   | 'about'
   | 'menu'
   | 'for-you'
+  | 'swipe'
   | 'contact'
   | 'product'
   | 'cart'
   | 'auth'
   | 'admin'
+  | 'staff'
+  | 'activity'
   | 'account-profile'
   | 'account-orders'
   | 'account-addresses';
@@ -117,6 +120,8 @@ export interface Product {
   ingredients?: string;
   origin?: string;
   isOutOfStock?: boolean;
+  stockQuantity?: number;
+  stockUnit?: string;
 }
 
 export interface CartItem {
@@ -134,7 +139,23 @@ export interface CartItem {
   note?: string;
 }
 
-export type OrderStatus = 'delivered' | 'processing' | 'cancelled';
+export type OrderStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'preparing'
+  | 'ready'
+  | 'delivering'
+  | 'arrived'
+  | 'completed'
+  | 'delivered'
+  | 'cancelled';
+
+export interface OrderTimelineEntry {
+  status: OrderStatus;
+  time: string;
+  message: string;
+  staffName?: string;
+}
 
 export interface OrderItem {
   productId: string;
@@ -151,6 +172,9 @@ export interface Order {
   date: string;
   status: OrderStatus;
   statusLabel: string;
+  staffId?: string;
+  staffName?: string;
+  timeline?: OrderTimelineEntry[];
   items: OrderItem[];
   subtotal: number;
   shippingFee: number;
@@ -162,6 +186,9 @@ export interface Order {
   deliveryAddress: string;
   deliverySpeedNote?: string;
   cancelReason?: string;
+  promotionId?: string | null;
+  promotionCode?: string | null;
+  stockDeducted?: boolean;
 }
 
 export interface Address {
@@ -192,7 +219,7 @@ export interface UserProfile {
   tastePreferences?: TastePreferences;
   onboardingCompleted?: boolean;
   isSignedIn: boolean;
-  role?: 'customer' | 'admin';
+  role?: 'customer' | 'staff' | 'admin';
 }
 
 export type CustomerSegmentType = 'new_user' | 'loyal_user' | 'inactive_user';
@@ -210,6 +237,7 @@ export interface ManagedCustomerRecord {
   tasteTags?: string[];
   tastePreferences?: TastePreferences;
   segmentOverride?: CustomerSegmentType;
+  role?: 'customer' | 'staff' | 'admin';
 }
 
 export interface AlgorithmSettings {
@@ -225,7 +253,13 @@ export interface AlgorithmSettings {
   };
 }
 
-export type InteractionAction = 'view' | 'click' | 'add_to_cart' | 'purchase';
+export type InteractionAction =
+  | 'view'
+  | 'click'
+  | 'add_to_cart'
+  | 'purchase'
+  | 'like'
+  | 'dislike';
 
 export type InteractionSource =
   | 'home_recommend'
@@ -233,7 +267,8 @@ export type InteractionSource =
   | 'for_you'
   | 'side_cart'
   | 'detail'
-  | 'search';
+  | 'search'
+  | 'swipe';
 
 export interface InteractionEvent {
   id: string;
@@ -254,6 +289,74 @@ export interface ModuleRecommendationStat {
   purchases: number;
   ctrPct: number;
   conversionPct: number;
+}
+
+export type StaffRole = 'staff' | 'admin';
+
+export interface StaffMember {
+  id: string;
+  name: string;
+  phone: string;
+  role: StaffRole;
+  isActive: boolean;
+  createdAt: string;
+  handledOrdersCount?: number;
+}
+
+export type PromotionDiscountType = 'percent' | 'fixed';
+
+export interface PromotionRecord {
+  id: string;
+  name: string;
+  code: string;
+  discountType: PromotionDiscountType;
+  discountValue: number;
+  minOrderValue: number;
+  maxDiscount: number | null;
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+  createdAt?: string;
+  usageCount?: number;
+}
+
+export type StatsPeriod = 'day' | 'week' | 'month';
+
+export type TimeContextPeriod = 'morning' | 'afternoon' | 'evening' | 'night';
+
+export interface TimeContextInfo {
+  period: TimeContextPeriod;
+  greeting: string;
+  title: string;
+  subtitle: string;
+  suggestTags: string[];
+  hour: number;
+}
+
+export interface CrossSellRecommendationItem {
+  product: Product;
+  pairCount: number;
+  isFallback?: boolean;
+  reason?: string;
+}
+
+export type XaiReasonType = 'history' | 'content' | 'collab' | 'bestseller';
+
+export interface XaiReason {
+  type: XaiReasonType;
+  text: string;
+}
+
+export interface ForYouRecommendationItem {
+  product: Product;
+  matchPercent: number;
+  reasons: XaiReason[];
+}
+
+export interface TrendingProductItem {
+  product: Product;
+  purchaseCount24h: number;
+  isFallback?: boolean;
 }
 
 

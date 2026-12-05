@@ -194,7 +194,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   />
                 </div>
                 <span className="hidden sm:inline text-xs font-semibold whitespace-nowrap">
-                  {user.name.split(' ').slice(-2).join(' ')}
+                  Chào {user.name.split(' ').slice(-2).join(' ')}
                 </span>
               </button>
 
@@ -224,7 +224,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                         <span>Trang Quản trị (Admin)</span>
                       </button>
                     )}
+                    {user.role === 'staff' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onNavigate('staff');
+                        }}
+                        className="w-full px-4 py-2.5 text-left text-sm font-semibold flex items-center gap-3 bg-[#E8EFE5] hover:bg-[#dde7da] text-[#2C4C35] transition-colors cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[18px] text-[#2C4C35]">
+                          local_cafe
+                        </span>
+                        <span>Staff Dashboard (Nhân viên)</span>
+                      </button>
+                    )}
                     {[
+                      { route: 'activity' as const, icon: 'timeline', label: 'Hoạt động & Theo dõi đơn' },
                       { route: 'for-you' as const, icon: 'auto_awesome', label: 'Dành riêng cho bạn' },
                       { route: 'account-profile' as const, icon: 'person', label: 'Thông tin cá nhân' },
                       { route: 'account-orders' as const, icon: 'receipt_long', label: 'Lịch sử mua hàng' },
@@ -263,17 +279,27 @@ export const Navbar: React.FC<NavbarProps> = ({
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className={`ml-1 px-4 py-2 rounded-full text-xs font-semibold tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
-                isHeroTransparent
-                  ? 'border-[#e6c69f]/55 bg-[#7FA882] text-[#132216] border-[#7FA882] hover:bg-[#95ba97]'
-                  : 'bg-pastel-sage border-pastel-sage text-[#132216] hover:bg-pastel-sage-hover'
-              }`}
-            >
-              Đăng nhập / Đăng ký
-            </button>
+            <div className="flex items-center gap-2 ml-1 shrink-0">
+              <span
+                className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${
+                  isHeroTransparent ? 'text-[#e5dccf]' : 'text-on-surface-variant'
+                }`}
+              >
+                <span className="material-symbols-outlined text-[16px]">person</span>
+                <span>Chào khách</span>
+              </span>
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className={`px-3.5 py-2 rounded-full text-xs font-semibold tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
+                  isHeroTransparent
+                    ? 'border-[#7FA882] bg-[#7FA882] text-[#132216] hover:bg-[#95ba97]'
+                    : 'bg-pastel-sage border-pastel-sage text-[#132216] hover:bg-pastel-sage-hover'
+                }`}
+              >
+                Đăng nhập
+              </button>
+            </div>
           )}
         </div>
       </div>

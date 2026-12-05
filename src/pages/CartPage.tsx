@@ -34,6 +34,7 @@ interface CartPageProps {
   onQuickAdd: (product: Product) => void;
   onSelectProduct: (productId: string) => void;
   onNavigate: (route: ScreenRoute) => void;
+  onOpenActivity?: (orderId: string) => void;
   onCheckoutMember: (payload: {
     address: Address;
     paymentMethod: string;
@@ -45,7 +46,7 @@ interface CartPageProps {
     earnedPoints: number;
     deliverySpeedNote?: string;
     pointsUsed?: number;
-  }) => void;
+  }) => string | void;
   onCheckoutGuestCreateMember: (payload: {
     guestName: string;
     guestPhone: string;
@@ -58,7 +59,7 @@ interface CartPageProps {
     total: number;
     earnedPoints: number;
     deliverySpeedNote?: string;
-  }) => void;
+  }) => string | void;
   onCheckoutGuestOnly: (payload: {
     guestName: string;
     guestPhone: string;
@@ -67,7 +68,7 @@ interface CartPageProps {
     total: number;
     itemCount: number;
     deliverySpeedNote?: string;
-  }) => void;
+  }) => string | void;
 }
 
 function isValidVnPhone(raw: string): boolean {
@@ -113,6 +114,7 @@ export const CartPage: React.FC<CartPageProps> = ({
   onQuickAdd,
   onSelectProduct,
   onNavigate,
+  onOpenActivity,
   onCheckoutMember,
   onCheckoutGuestCreateMember,
   onCheckoutGuestOnly,
@@ -151,6 +153,16 @@ export const CartPage: React.FC<CartPageProps> = ({
   }>({});
   const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
   const [simulatedAlertOpen, setSimulatedAlertOpen] = useState(false);
+  const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!simulatedAlertOpen || !createdOrderId || !onOpenActivity) return;
+    const timer = window.setTimeout(() => {
+      setSimulatedAlertOpen(false);
+      onOpenActivity(createdOrderId);
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [createdOrderId, onOpenActivity, simulatedAlertOpen]);
 
   useEffect(() => {
     if (defaultAddr && !addresses.some((a) => a.id === selectedAddressId)) {
@@ -1269,7 +1281,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                   type="button"
                   onClick={() => {
                     if (!selectedAddress) return;
-                    onCheckoutMember({
+                    const newOrderId = onCheckoutMember({
                       address: selectedAddress,
                       paymentMethod,
                       voucherCode: appliedVoucher || '',
@@ -1281,6 +1293,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                       deliverySpeedNote: composedDeliveryNote,
                       pointsUsed,
                     });
+                    if (newOrderId) setCreatedOrderId(newOrderId);
                     setSimulatedAlertOpen(true);
                   }}
                   className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer"
@@ -1356,7 +1369,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                 type="button"
                 onClick={() => {
                   setLoyaltyModalOpen(false);
-                  onCheckoutGuestCreateMember({
+                  const newOrderId = onCheckoutGuestCreateMember({
                     guestName: guestName.trim(),
                     guestPhone: guestPhone.replace(/[\s.-]/g, ''),
                     guestStreet: guestAddress.trim(),
@@ -1369,6 +1382,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                     earnedPoints,
                     deliverySpeedNote: composedDeliveryNote,
                   });
+                  if (newOrderId) setCreatedOrderId(newOrderId);
                   setSimulatedAlertOpen(true);
                 }}
                 className="w-full py-3.5 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2"
@@ -1381,7 +1395,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                 type="button"
                 onClick={() => {
                   setLoyaltyModalOpen(false);
-                  onCheckoutGuestOnly({
+                  const newOrderId = onCheckoutGuestOnly({
                     guestName: guestName.trim(),
                     guestPhone: guestPhone.trim(),
                     guestStreet: guestAddress.trim(),
@@ -1390,6 +1404,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                     itemCount: totalItemCount,
                     deliverySpeedNote: composedDeliveryNote,
                   });
+                  if (newOrderId) setCreatedOrderId(newOrderId);
                   setSimulatedAlertOpen(true);
                 }}
                 className="w-full py-3 px-5 rounded-2xl border border-outline-variant text-on-surface-variant hover:text-espresso hover:bg-surface-container-lowest text-sm font-semibold transition-colors cursor-pointer"
@@ -1402,7 +1417,7 @@ export const CartPage: React.FC<CartPageProps> = ({
       )}
 
       {/* =====================================================================
-       * ALERT DIALOG XÁC NHẬN ĐẶT HÀNG GIẢ LẬP
+       * ALERT DIALOG XÁC NHẬN ĐẶT HÀNG & CHUYỂN TRANG THEO DÕI REALTIME
        * ===================================================================== */}
       {simulatedAlertOpen && (
         <div
@@ -1421,33 +1436,42 @@ export const CartPage: React.FC<CartPageProps> = ({
                 id="simulated-order-alert-title"
                 className="font-display text-xl sm:text-2xl font-bold text-espresso leading-snug"
               >
-                Đặt hàng thành công! Đây là thanh toán giả lập, không trừ tiền thật.
+                Đơn hàng của bạn đã được gửi đến quán. Nhân viên sẽ xác nhận trong giây lát.
               </h3>
               <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-                Giỏ hàng của bạn đã được làm mới. Quán đang tiếp nhận đơn ({composedDeliveryNote}).
+                {createdOrderId ? (
+                  <>
+                    Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
+                    ({composedDeliveryNote}). Đang chuyển sang trang Theo dõi đơn...
+                  </>
+                ) : (
+                  <>Quán đang tiếp nhận đơn ({composedDeliveryNote}).</>
+                )}
               </p>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => setSimulatedAlertOpen(false)}
+                onClick={() => {
+                  setSimulatedAlertOpen(false);
+                  if (createdOrderId && onOpenActivity) {
+                    onOpenActivity(createdOrderId);
+                  } else {
+                    onNavigate('activity');
+                  }
+                }}
                 className="flex-1 py-3 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer"
               >
-                OK, Đã hiểu
+                Theo dõi đơn realtime →
               </button>
-              {user.isSignedIn && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSimulatedAlertOpen(false);
-                    onNavigate('account-orders');
-                  }}
-                  className="flex-1 py-3 px-5 rounded-2xl border border-outline-variant text-espresso hover:bg-zen-beige font-semibold text-sm transition-colors cursor-pointer"
-                >
-                  Xem lịch sử đơn
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setSimulatedAlertOpen(false)}
+                className="py-3 px-5 rounded-2xl border border-outline-variant text-espresso hover:bg-zen-beige font-semibold text-sm transition-colors cursor-pointer"
+              >
+                Đóng
+              </button>
             </div>
           </div>
         </div>

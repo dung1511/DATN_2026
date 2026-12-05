@@ -8,8 +8,13 @@ import {
   ManagedCustomerRecord,
   Order,
   OrderStatus,
+  OrderTimelineEntry,
   Product,
   ProductCategory,
+  PromotionDiscountType,
+  PromotionRecord,
+  StaffMember,
+  StaffRole,
   TastePreferences,
   UserProfile,
 } from '../types';
@@ -18,6 +23,7 @@ import {
   DEFAULT_ALGORITHM_SETTINGS,
   getProductAttributes,
 } from '../utils/recommendationEngine';
+import { ORDER_STATUS_META } from '../utils/orderStatus';
 
 export interface MysqlInitSeed {
   products: Product[];
@@ -25,6 +31,8 @@ export interface MysqlInitSeed {
   orders: Order[];
   interactions: InteractionEvent[];
   settings: AlgorithmSettings;
+  staffMembers?: StaffMember[];
+  promotions?: PromotionRecord[];
 }
 
 export interface MysqlLoadedState {
@@ -34,6 +42,8 @@ export interface MysqlLoadedState {
   orders?: Order[];
   interactions?: InteractionEvent[];
   settings?: AlgorithmSettings;
+  staffMembers?: StaffMember[];
+  promotions?: PromotionRecord[];
 }
 
 let pool: Pool | null = null;
@@ -101,6 +111,7 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`password_hash\` VARCHAR(255) NOT NULL,
       \`tier\` VARCHAR(30) DEFAULT 'Thành viên mới',
       \`points\` INT DEFAULT 0,
+      \`role\` ENUM('customer', 'staff', 'admin') DEFAULT 'customer',
       \`taste_tags\` JSON DEFAULT NULL,
       \`taste_preferences\` JSON DEFAULT NULL,
       \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -132,7 +143,10 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`id\` VARCHAR(50) PRIMARY KEY,
       \`user_id\` VARCHAR(50) DEFAULT NULL,
       \`total_amount\` INT NOT NULL,
-      \`status\` VARCHAR(30) DEFAULT 'delivered',
+      \`status\` VARCHAR(30) DEFAULT 'pending',
+      \`staff_id\` VARCHAR(50) DEFAULT NULL,
+      \`staff_name\` VARCHAR(100) DEFAULT NULL,
+      \`timeline\` JSON DEFAULT NULL,
       \`recipient_name\` VARCHAR(120) DEFAULT NULL,
       \`recipient_phone\` VARCHAR(20) DEFAULT NULL,
       \`delivery_address\` VARCHAR(255) DEFAULT NULL,
@@ -164,7 +178,7 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`id\` BIGINT AUTO_INCREMENT PRIMARY KEY,
       \`user_id\` VARCHAR(100) NOT NULL,
       \`product_id\` VARCHAR(50) NOT NULL,
-      \`action\` ENUM('view', 'click', 'add_to_cart', 'purchase') NOT NULL,
+      \`action\` ENUM('view', 'click', 'add_to_cart', 'purchase', 'like', 'dislike') NOT NULL,
       \`source\` VARCHAR(50) DEFAULT 'home_recommend',
       \`is_recommended\` BOOLEAN DEFAULT FALSE,
       \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -184,21 +198,57 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
-  // Bổ sung cột mở rộng an toàn nếu user đã chạy script DDL 6 bảng gốc trong phpMyAdmin
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS \`staff\` (
+      \`id\` VARCHAR(50) PRIMARY KEY,
+      \`name\` VARCHAR(100) NOT NULL,
+      \`phone\` VARCHAR(20) UNIQUE NOT NULL,
+      \`password_hash\` VARCHAR(255) NOT NULL,
+      \`role\` ENUM('admin', 'staff') DEFAULT 'staff',
+      \`is_active\` BOOLEAN DEFAULT TRUE,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS \`promotions\` (
+      \`id\` VARCHAR(50) PRIMARY KEY,
+      \`name\` VARCHAR(150) NOT NULL,
+      \`code\` VARCHAR(50) UNIQUE NOT NULL,
+      \`discount_type\` ENUM('percent', 'fixed') NOT NULL,
+      \`discount_value\` INT NOT NULL,
+      \`min_order_value\` INT DEFAULT 0,
+      \`max_discount\` INT DEFAULT NULL,
+      \`start_date\` DATETIME NOT NULL,
+      \`end_date\` DATETIME NOT NULL,
+      \`is_active\` BOOLEAN DEFAULT TRUE,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Bổ sung cột mở rộng an toàn nếu user đã chạy script DDL gốc trong phpMyAdmin
+  await ensureColumn(dbPool, 'users', 'role', "`role` ENUM('customer', 'staff', 'admin') DEFAULT 'customer' AFTER `points`");
   await ensureColumn(dbPool, 'users', 'taste_preferences', '`taste_preferences` JSON DEFAULT NULL AFTER `taste_tags`');
-  await ensureColumn(dbPool, 'orders', 'recipient_name', '`recipient_name` VARCHAR(120) DEFAULT NULL AFTER `status`');
+  await ensureColumn(dbPool, 'products', 'stock_quantity', '`stock_quantity` INT DEFAULT 0 AFTER `is_out_of_stock`');
+  await ensureColumn(dbPool, 'products', 'stock_unit', "`stock_unit` VARCHAR(20) DEFAULT 'ly' AFTER `stock_quantity`");
+  await ensureColumn(dbPool, 'orders', 'staff_id', '`staff_id` VARCHAR(50) DEFAULT NULL AFTER `status`');
+  await ensureColumn(dbPool, 'orders', 'staff_name', '`staff_name` VARCHAR(100) DEFAULT NULL AFTER `staff_id`');
+  await ensureColumn(dbPool, 'orders', 'timeline', '`timeline` JSON DEFAULT NULL AFTER `staff_name`');
+  await ensureColumn(dbPool, 'orders', 'recipient_name', '`recipient_name` VARCHAR(120) DEFAULT NULL AFTER `timeline`');
   await ensureColumn(dbPool, 'orders', 'recipient_phone', '`recipient_phone` VARCHAR(20) DEFAULT NULL AFTER `recipient_name`');
   await ensureColumn(dbPool, 'orders', 'delivery_address', '`delivery_address` VARCHAR(255) DEFAULT NULL AFTER `recipient_phone`');
   await ensureColumn(dbPool, 'orders', 'payment_method', '`payment_method` VARCHAR(80) DEFAULT NULL AFTER `delivery_address`');
   await ensureColumn(dbPool, 'orders', 'subtotal', '`subtotal` INT DEFAULT 0 AFTER `payment_method`');
   await ensureColumn(dbPool, 'orders', 'shipping_fee', '`shipping_fee` INT DEFAULT 0 AFTER `subtotal`');
   await ensureColumn(dbPool, 'orders', 'discount', '`discount` INT DEFAULT 0 AFTER `shipping_fee`');
-  await ensureColumn(dbPool, 'orders', 'order_date_label', '`order_date_label` VARCHAR(50) DEFAULT NULL AFTER `discount`');
-  await ensureColumn(
-    dbPool,
-    'order_items',
-    'price',
-    '`price` INT NOT NULL DEFAULT 0 AFTER `quantity`'
+  await ensureColumn(dbPool, 'orders', 'promotion_id', '`promotion_id` VARCHAR(50) DEFAULT NULL AFTER `discount`');
+  await ensureColumn(dbPool, 'orders', 'promotion_code', '`promotion_code` VARCHAR(50) DEFAULT NULL AFTER `promotion_id`');
+  await ensureColumn(dbPool, 'orders', 'stock_deducted', '`stock_deducted` BOOLEAN DEFAULT FALSE AFTER `promotion_code`');
+  await ensureColumn(dbPool, 'orders', 'cancel_reason', '`cancel_reason` VARCHAR(255) DEFAULT NULL AFTER `stock_deducted`');
+  await ensureColumn(dbPool, 'orders', 'order_date_label', '`order_date_label` VARCHAR(50) DEFAULT NULL AFTER `cancel_reason`');
+  await dbPool.query("ALTER TABLE `orders` MODIFY COLUMN `status` VARCHAR(30) DEFAULT 'pending'");
+  await dbPool.query(
+    "ALTER TABLE `interactions` MODIFY COLUMN `action` ENUM('view', 'click', 'add_to_cart', 'purchase', 'like', 'dislike') NOT NULL"
   );
 }
 
@@ -225,8 +275,8 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
     for (const u of seed.users) {
       await dbPool.execute(
         `INSERT IGNORE INTO \`users\`
-         (\`id\`, \`phone\`, \`name\`, \`password_hash\`, \`tier\`, \`points\`, \`taste_tags\`, \`taste_preferences\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (\`id\`, \`phone\`, \`name\`, \`password_hash\`, \`tier\`, \`points\`, \`role\`, \`taste_tags\`, \`taste_preferences\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           u.id,
           u.phone.slice(0, 15),
@@ -234,11 +284,38 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
           demoPassHash,
           u.tier.slice(0, 30),
           u.points,
+          u.role || 'customer',
           JSON.stringify(u.tasteTags || []),
           u.tastePreferences ? JSON.stringify(u.tastePreferences) : null,
         ]
       );
     }
+  }
+
+  // Nếu cấu hình STAFF_PASSCODE hoặc ADMIN_PASSCODE trên server, tự động khởi tạo vào bảng staff
+  const envStaffPass = process.env.STAFF_PASSCODE?.trim();
+  if (envStaffPass) {
+    const hashed = hashPassword(envStaffPass);
+    await dbPool.execute(
+      `INSERT IGNORE INTO \`users\`
+       (\`id\`, \`phone\`, \`name\`, \`password_hash\`, \`tier\`, \`points\`, \`role\`, \`taste_tags\`)
+       VALUES ('staff-001', '0909999999', 'Nguyễn Văn Nhân Viên', ?, 'Nhân viên DAU', 0, 'staff', JSON_ARRAY())`,
+      [hashed]
+    );
+    await dbPool.execute(
+      `INSERT IGNORE INTO \`staff\` (\`id\`, \`name\`, \`phone\`, \`password_hash\`, \`role\`, \`is_active\`)
+       VALUES ('staff-001', 'Nguyễn Văn Nhân Viên', '0909999999', ?, 'staff', TRUE)`,
+      [hashed]
+    );
+  }
+  const envAdminPass = process.env.ADMIN_PASSCODE?.trim();
+  if (envAdminPass) {
+    const hashedAdmin = hashPassword(envAdminPass);
+    await dbPool.execute(
+      `INSERT IGNORE INTO \`staff\` (\`id\`, \`name\`, \`phone\`, \`password_hash\`, \`role\`, \`is_active\`)
+       VALUES ('adm-01', 'Quản Trị Viên DAU', '0915813465', ?, 'admin', TRUE)`,
+      [hashedAdmin]
+    );
   }
 
   const [[prodCnt]] = await dbPool.query<RowDataPacket[]>(
@@ -247,12 +324,26 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
   if (Number(prodCnt?.cnt || 0) === 0) {
     for (const p of seed.products) {
       const attr = getProductAttributes(p);
+      const defaultUnit =
+        p.stockUnit ||
+        (p.category === 'pastries'
+          ? 'cái'
+          : p.category === 'tea-gifts' || p.category === 'accessories'
+          ? 'hộp'
+          : 'ly');
+      const defaultStock =
+        typeof p.stockQuantity === 'number'
+          ? p.stockQuantity
+          : p.isOutOfStock
+          ? 0
+          : 45;
       await dbPool.execute(
         `INSERT IGNORE INTO \`products\`
          (\`id\`, \`name\`, \`category\`, \`base_price\`, \`image\`, \`short_desc\`,
           \`is_best_seller\`, \`is_new_arrival\`, \`is_out_of_stock\`,
+          \`stock_quantity\`, \`stock_unit\`,
           \`sweetness_level\`, \`caffeine_level\`, \`sourness_level\`, \`creaminess_level\`, \`flavor_tags\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           p.id,
           p.name,
@@ -263,11 +354,38 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
           Boolean(p.isBestSeller),
           Boolean(p.isNewArrival),
           Boolean(p.isOutOfStock),
+          defaultStock,
+          defaultUnit,
           p.sweetnessLevel ?? attr.sweetness,
           p.caffeineScore ?? (attr.hasCaffeine ? attr.strength : 1),
           p.sournessLevel ?? (attr.flavorProfile === 'Trái cây' ? 4 : 1),
           p.creaminessLevel ?? (p.milkType && p.milkType !== 'none' ? 4 : 1),
           JSON.stringify(p.flavorTags || [attr.flavorProfile]),
+        ]
+      );
+    }
+  }
+
+  const [[promoCnt]] = await dbPool.query<RowDataPacket[]>(
+    'SELECT COUNT(*) AS cnt FROM `promotions`'
+  );
+  if (Number(promoCnt?.cnt || 0) === 0 && Array.isArray(seed.promotions)) {
+    for (const pr of seed.promotions) {
+      await dbPool.execute(
+        `INSERT IGNORE INTO \`promotions\`
+         (\`id\`, \`name\`, \`code\`, \`discount_type\`, \`discount_value\`, \`min_order_value\`, \`max_discount\`, \`start_date\`, \`end_date\`, \`is_active\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          pr.id,
+          pr.name,
+          pr.code.toUpperCase(),
+          pr.discountType,
+          pr.discountValue,
+          pr.minOrderValue,
+          pr.maxDiscount,
+          new Date(pr.startDate),
+          new Date(pr.endDate),
+          Boolean(pr.isActive),
         ]
       );
     }
@@ -300,20 +418,7 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
   );
   if (Number(ordCnt?.cnt || 0) === 0) {
     for (const ord of seed.orders) {
-      let seededOrder = ord;
-      if (ord.userId) {
-        const [userRows] = await dbPool.execute<RowDataPacket[]>(
-          'SELECT `id` FROM `users` WHERE `id` = ?',
-          [ord.userId]
-        );
-        if (userRows.length === 0) {
-          console.warn(
-            `[MySQL] Seed order ${ord.id} references missing user ${ord.userId}; saving it without a user link.`
-          );
-          seededOrder = { ...ord, userId: undefined };
-        }
-      }
-      await insertOrderMysqlInternal(dbPool, seededOrder);
+      await insertOrderMysqlInternal(dbPool, ord);
     }
   }
 
@@ -347,14 +452,19 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
     await conn.beginTransaction();
     await conn.execute(
       `INSERT IGNORE INTO \`orders\`
-       (\`id\`, \`user_id\`, \`total_amount\`, \`status\`, \`recipient_name\`, \`recipient_phone\`,
-        \`delivery_address\`, \`payment_method\`, \`subtotal\`, \`shipping_fee\`, \`discount\`, \`order_date_label\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (\`id\`, \`user_id\`, \`total_amount\`, \`status\`, \`staff_id\`, \`staff_name\`, \`timeline\`,
+        \`recipient_name\`, \`recipient_phone\`, \`delivery_address\`, \`payment_method\`,
+        \`subtotal\`, \`shipping_fee\`, \`discount\`, \`promotion_id\`, \`promotion_code\`,
+        \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.userId || null,
         order.total,
-        order.status,
+        order.status || 'pending',
+        order.staffId || null,
+        order.staffName || null,
+        order.timeline ? JSON.stringify(order.timeline) : null,
         order.recipientName || null,
         order.recipientPhone || null,
         order.deliveryAddress || null,
@@ -362,6 +472,10 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
         order.subtotal || order.total,
         order.shippingFee || 0,
         order.discount || 0,
+        order.promotionId || null,
+        order.promotionCode || null,
+        Boolean(order.stockDeducted),
+        order.cancelReason || null,
         order.date || null,
       ]
     );
@@ -448,6 +562,18 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     const sourness = Math.min(5, Math.max(1, Number(row.sourness_level ?? 1))) as 1 | 2 | 3 | 4 | 5;
     const creaminess = Math.min(5, Math.max(1, Number(row.creaminess_level ?? 1))) as 1 | 2 | 3 | 4 | 5;
 
+    const stockQuantity =
+      row.stock_quantity !== undefined && row.stock_quantity !== null
+        ? Number(row.stock_quantity)
+        : base?.stockQuantity ?? (Boolean(row.is_out_of_stock) ? 0 : 45);
+    const defaultUnit =
+      category === 'pastries'
+        ? 'cái'
+        : category === 'tea-gifts' || category === 'accessories'
+        ? 'hộp'
+        : 'ly';
+    const stockUnit = String(row.stock_unit || base?.stockUnit || defaultUnit);
+
     if (base) {
       return {
         ...base,
@@ -459,6 +585,8 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
         isBestSeller: Boolean(row.is_best_seller),
         isNewArrival: Boolean(row.is_new_arrival),
         isOutOfStock: Boolean(row.is_out_of_stock),
+        stockQuantity,
+        stockUnit,
         sweetnessLevel: sweetness,
         caffeineScore: strength,
         sournessLevel: sourness,
@@ -489,6 +617,8 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       isBestSeller: Boolean(row.is_best_seller),
       isNewArrival: Boolean(row.is_new_arrival),
       isOutOfStock: Boolean(row.is_out_of_stock),
+      stockQuantity,
+      stockUnit,
       isDrinkCustomizable: category === 'drinks',
       attributes: {
         strength,
@@ -517,6 +647,7 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       tier: String(row.tier || base?.tier || 'Thành viên DAU Mới'),
       points: Number(row.points ?? 0),
       status: base?.status || 'active',
+      role: (row.role ? String(row.role) : base?.role || 'customer') as 'customer' | 'staff' | 'admin',
       joinedDate:
         base?.joinedDate ||
         (row.created_at ? new Date(row.created_at).toLocaleDateString('vi-VN') : 'Hôm nay'),
@@ -553,12 +684,13 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
 
   const orders: Order[] = orderRows.map((row) => {
     const id = String(row.id);
-    const status = (String(row.status || 'delivered') as OrderStatus);
+    const status = (String(row.status || 'pending') as OrderStatus);
     const createdDt = row.created_at ? new Date(row.created_at) : new Date();
     const total = Number(row.total_amount || 0);
     const subtotal = Number(row.subtotal || total);
     const shippingFee = Number(row.shipping_fee || 0);
     const discount = Number(row.discount || 0);
+    const timeline = parseJsonSafe<OrderTimelineEntry[] | undefined>(row.timeline, undefined);
 
     return {
       id,
@@ -566,15 +698,23 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       date: String(row.order_date_label || formatDateLabelFromDate(createdDt)),
       status,
       statusLabel:
-        status === 'cancelled'
+        ORDER_STATUS_META[status]?.label ||
+        (status === 'cancelled'
           ? 'Đã hủy'
-          : status === 'processing'
-          ? 'Đang pha chế & Giao hàng'
-          : 'Đã giao thành công',
+          : status === 'delivered'
+          ? 'Đã giao thành công'
+          : 'Đang xử lý'),
+      staffId: row.staff_id ? String(row.staff_id) : undefined,
+      staffName: row.staff_name ? String(row.staff_name) : undefined,
+      timeline,
       items: itemsByOrder.get(id) || [],
       subtotal,
       shippingFee,
       discount,
+      promotionId: row.promotion_id ? String(row.promotion_id) : null,
+      promotionCode: row.promotion_code ? String(row.promotion_code) : null,
+      stockDeducted: Boolean(row.stock_deducted),
+      cancelReason: row.cancel_reason ? String(row.cancel_reason) : undefined,
       total,
       paymentMethod: String(row.payment_method || 'Ví MoMo / ZaloPay'),
       recipientName: String(row.recipient_name || 'Khách hàng DAU'),
@@ -624,6 +764,39 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     };
   }
 
+  // 6. Staff
+  const [staffRows] = await pool.query<RowDataPacket[]>(
+    'SELECT `id`, `name`, `phone`, `role`, `is_active`, `created_at` FROM `staff` ORDER BY `created_at` DESC'
+  );
+  const staffMembers: StaffMember[] = staffRows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    phone: String(r.phone),
+    role: (String(r.role || 'staff') as StaffRole),
+    isActive: Boolean(r.is_active),
+    createdAt: r.created_at
+      ? new Date(r.created_at).toISOString()
+      : new Date().toISOString(),
+  }));
+
+  // 7. Promotions
+  const [promoRows] = await pool.query<RowDataPacket[]>(
+    'SELECT * FROM `promotions` ORDER BY `created_at` DESC'
+  );
+  const promotions: PromotionRecord[] = promoRows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    code: String(r.code).toUpperCase(),
+    discountType: (String(r.discount_type || 'percent') as PromotionDiscountType),
+    discountValue: Number(r.discount_value || 0),
+    minOrderValue: Number(r.min_order_value || 0),
+    maxDiscount: r.max_discount !== null && r.max_discount !== undefined ? Number(r.max_discount) : null,
+    startDate: r.start_date ? new Date(r.start_date).toISOString() : new Date().toISOString(),
+    endDate: r.end_date ? new Date(r.end_date).toISOString() : new Date().toISOString(),
+    isActive: Boolean(r.is_active),
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
+  }));
+
   return {
     connected: true,
     products: products.length > 0 ? products : seed.products,
@@ -631,6 +804,8 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     orders: orders.length > 0 ? orders : seed.orders,
     interactions: interactions.length > 0 ? interactions : seed.interactions,
     settings,
+    staffMembers: staffMembers.length > 0 ? staffMembers : seed.staffMembers,
+    promotions: promotions.length > 0 ? promotions : seed.promotions,
   };
 }
 
@@ -768,6 +943,301 @@ export async function insertOrderMysql(order: Order): Promise<void> {
   }
 }
 
+export async function updateOrderStatusMysql(
+  orderId: string,
+  status: OrderStatus,
+  staffId: string,
+  staffName: string,
+  timeline: OrderTimelineEntry[],
+  options?: { stockDeducted?: boolean; cancelReason?: string }
+): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      `UPDATE \`orders\`
+       SET \`status\` = ?,
+           \`staff_id\` = ?,
+           \`staff_name\` = ?,
+           \`timeline\` = ?,
+           \`stock_deducted\` = COALESCE(?, \`stock_deducted\`),
+           \`cancel_reason\` = COALESCE(?, \`cancel_reason\`)
+       WHERE \`id\` = ?`,
+      [
+        status,
+        staffId || null,
+        staffName || null,
+        JSON.stringify(timeline),
+        typeof options?.stockDeducted === 'boolean' ? options.stockDeducted : null,
+        options?.cancelReason ?? null,
+        orderId,
+      ]
+    );
+  } catch (err) {
+    console.warn('[MySQL] updateOrderStatusMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+function verifyPasswordAgainstHash(rawPassword: string, storedHash: string): boolean {
+  if (!storedHash) return false;
+  if (storedHash.includes(':')) {
+    const [salt, keyHex] = storedHash.split(':');
+    if (!salt || !keyHex) return false;
+    const derived = crypto.scryptSync(rawPassword, salt, 64);
+    const storedBuf = Buffer.from(keyHex, 'hex');
+    return storedBuf.length === derived.length && crypto.timingSafeEqual(storedBuf, derived);
+  }
+  const a = Buffer.from(rawPassword);
+  const b = Buffer.from(storedHash);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export async function verifyStaffLoginMysql(
+  phone: string,
+  password: string
+): Promise<{ id: string; name: string; phone: string; role: 'staff' | 'admin' } | null> {
+  if (!pool || !isMysqlConnected) return null;
+  try {
+    // 1. Kiểm tra bảng `staff` trước (yêu cầu is_active = TRUE)
+    const [staffRows] = await pool.query<RowDataPacket[]>(
+      'SELECT `id`, `name`, `phone`, `password_hash`, `role`, `is_active` FROM `staff` WHERE `phone` = ? LIMIT 1',
+      [phone]
+    );
+    const staffRow = staffRows[0];
+    if (staffRow) {
+      if (!Boolean(staffRow.is_active)) return null;
+      if (verifyPasswordAgainstHash(password, String(staffRow.password_hash || ''))) {
+        return {
+          id: String(staffRow.id),
+          name: String(staffRow.name),
+          phone: String(staffRow.phone),
+          role: String(staffRow.role || 'staff') as 'staff' | 'admin',
+        };
+      }
+      return null;
+    }
+
+    // 2. Dự phòng kiểm tra bảng `users`
+    const [rows] = await pool.query<RowDataPacket[]>(
+      "SELECT `id`, `name`, `phone`, `password_hash`, `role` FROM `users` WHERE `phone` = ? AND `role` IN ('staff', 'admin') LIMIT 1",
+      [phone]
+    );
+    const row = rows[0];
+    if (!row) return null;
+    if (verifyPasswordAgainstHash(password, String(row.password_hash || ''))) {
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        phone: String(row.phone),
+        role: String(row.role) as 'staff' | 'admin',
+      };
+    }
+    return null;
+  } catch (err) {
+    console.warn('[MySQL] verifyStaffLoginMysql failed:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function verifyAdminLoginMysql(
+  phone: string,
+  password: string
+): Promise<{ id: string; name: string; phone: string; role: 'admin' } | null> {
+  if (!pool || !isMysqlConnected) return null;
+  try {
+    const [staffRows] = await pool.query<RowDataPacket[]>(
+      "SELECT `id`, `name`, `phone`, `password_hash`, `is_active` FROM `staff` WHERE `phone` = ? AND `role` = 'admin' LIMIT 1",
+      [phone]
+    );
+    const sr = staffRows[0];
+    if (sr && Boolean(sr.is_active) && verifyPasswordAgainstHash(password, String(sr.password_hash || ''))) {
+      return {
+        id: String(sr.id),
+        name: String(sr.name),
+        phone: String(sr.phone),
+        role: 'admin',
+      };
+    }
+
+    const [userRows] = await pool.query<RowDataPacket[]>(
+      "SELECT `id`, `name`, `phone`, `password_hash` FROM `users` WHERE `phone` = ? AND `role` = 'admin' LIMIT 1",
+      [phone]
+    );
+    const ur = userRows[0];
+    if (ur && verifyPasswordAgainstHash(password, String(ur.password_hash || ''))) {
+      return {
+        id: String(ur.id),
+        name: String(ur.name),
+        phone: String(ur.phone),
+        role: 'admin',
+      };
+    }
+    return null;
+  } catch (err) {
+    console.warn('[MySQL] verifyAdminLoginMysql failed:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+export async function upsertStaffMysql(
+  member: StaffMember,
+  passwordHash?: string
+): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    if (passwordHash) {
+      await pool.execute(
+        `INSERT INTO \`staff\` (\`id\`, \`name\`, \`phone\`, \`password_hash\`, \`role\`, \`is_active\`)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           \`name\` = VALUES(\`name\`),
+           \`phone\` = VALUES(\`phone\`),
+           \`password_hash\` = VALUES(\`password_hash\`),
+           \`role\` = VALUES(\`role\`),
+           \`is_active\` = VALUES(\`is_active\`)`,
+        [member.id, member.name, member.phone, passwordHash, member.role, Boolean(member.isActive)]
+      );
+    } else {
+      await pool.execute(
+        `UPDATE \`staff\`
+         SET \`name\` = ?, \`phone\` = ?, \`role\` = ?, \`is_active\` = ?
+         WHERE \`id\` = ?`,
+        [member.name, member.phone, member.role, Boolean(member.isActive), member.id]
+      );
+    }
+  } catch (err) {
+    console.warn('[MySQL] upsertStaffMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteStaffMysql(id: string): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute('DELETE FROM `staff` WHERE `id` = ?', [id]);
+  } catch (err) {
+    console.warn('[MySQL] deleteStaffMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function upsertProductMysql(p: Product): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    const attr = getProductAttributes(p);
+    await pool.execute(
+      `INSERT INTO \`products\`
+       (\`id\`, \`name\`, \`category\`, \`base_price\`, \`image\`, \`short_desc\`,
+        \`is_best_seller\`, \`is_new_arrival\`, \`is_out_of_stock\`,
+        \`stock_quantity\`, \`stock_unit\`,
+        \`sweetness_level\`, \`caffeine_level\`, \`sourness_level\`, \`creaminess_level\`, \`flavor_tags\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+       \`name\` = VALUES(\`name\`),
+       \`category\` = VALUES(\`category\`),
+       \`base_price\` = VALUES(\`base_price\`),
+       \`image\` = VALUES(\`image\`),
+       \`short_desc\` = VALUES(\`short_desc\`),
+       \`is_best_seller\` = VALUES(\`is_best_seller\`),
+       \`is_new_arrival\` = VALUES(\`is_new_arrival\`),
+       \`is_out_of_stock\` = VALUES(\`is_out_of_stock\`),
+       \`stock_quantity\` = VALUES(\`stock_quantity\`),
+       \`stock_unit\` = VALUES(\`stock_unit\`),
+       \`sweetness_level\` = VALUES(\`sweetness_level\`),
+       \`caffeine_level\` = VALUES(\`caffeine_level\`),
+       \`sourness_level\` = VALUES(\`sourness_level\`),
+       \`creaminess_level\` = VALUES(\`creaminess_level\`),
+       \`flavor_tags\` = VALUES(\`flavor_tags\`)`,
+      [
+        p.id,
+        p.name,
+        p.category,
+        p.basePrice,
+        (p.image || '').slice(0, 500),
+        p.shortDesc || '',
+        Boolean(p.isBestSeller),
+        Boolean(p.isNewArrival),
+        Boolean(p.isOutOfStock),
+        p.stockQuantity ?? 0,
+        p.stockUnit || 'ly',
+        p.sweetnessLevel ?? attr.sweetness,
+        p.caffeineScore ?? (attr.hasCaffeine ? attr.strength : 1),
+        p.sournessLevel ?? (attr.flavorProfile === 'Trái cây' ? 4 : 1),
+        p.creaminessLevel ?? (p.milkType && p.milkType !== 'none' ? 4 : 1),
+        JSON.stringify(p.flavorTags || [attr.flavorProfile]),
+      ]
+    );
+  } catch (err) {
+    console.warn('[MySQL] upsertProductMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function updateProductStockMysql(
+  productId: string,
+  stockQuantity: number,
+  isOutOfStock: boolean
+): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      'UPDATE `products` SET `stock_quantity` = ?, `is_out_of_stock` = ? WHERE `id` = ?',
+      [stockQuantity, Boolean(isOutOfStock), productId]
+    );
+  } catch (err) {
+    console.warn('[MySQL] updateProductStockMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deleteProductMysql(productId: string): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute('DELETE FROM `products` WHERE `id` = ?', [productId]);
+  } catch (err) {
+    console.warn('[MySQL] deleteProductMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function upsertPromotionMysql(pr: PromotionRecord): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      `INSERT INTO \`promotions\`
+       (\`id\`, \`name\`, \`code\`, \`discount_type\`, \`discount_value\`, \`min_order_value\`, \`max_discount\`, \`start_date\`, \`end_date\`, \`is_active\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+       \`name\` = VALUES(\`name\`),
+       \`code\` = VALUES(\`code\`),
+       \`discount_type\` = VALUES(\`discount_type\`),
+       \`discount_value\` = VALUES(\`discount_value\`),
+       \`min_order_value\` = VALUES(\`min_order_value\`),
+       \`max_discount\` = VALUES(\`max_discount\`),
+       \`start_date\` = VALUES(\`start_date\`),
+       \`end_date\` = VALUES(\`end_date\`),
+       \`is_active\` = VALUES(\`is_active\`)`,
+      [
+        pr.id,
+        pr.name,
+        pr.code.toUpperCase(),
+        pr.discountType,
+        pr.discountValue,
+        pr.minOrderValue,
+        pr.maxDiscount,
+        new Date(pr.startDate),
+        new Date(pr.endDate),
+        Boolean(pr.isActive),
+      ]
+    );
+  } catch (err) {
+    console.warn('[MySQL] upsertPromotionMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function deletePromotionMysql(id: string): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute('DELETE FROM `promotions` WHERE `id` = ?', [id]);
+  } catch (err) {
+    console.warn('[MySQL] deletePromotionMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
 export async function syncCatalogToMysql(
   products?: Product[],
   users?: ManagedCustomerRecord[],
@@ -778,12 +1248,26 @@ export async function syncCatalogToMysql(
     if (Array.isArray(products) && products.length > 0) {
       for (const p of products) {
         const attr = getProductAttributes(p);
+        const unit =
+          p.stockUnit ||
+          (p.category === 'pastries'
+            ? 'cái'
+            : p.category === 'tea-gifts' || p.category === 'accessories'
+            ? 'hộp'
+            : 'ly');
+        const stock =
+          typeof p.stockQuantity === 'number'
+            ? p.stockQuantity
+            : p.isOutOfStock
+            ? 0
+            : 45;
         await pool.execute(
           `INSERT INTO \`products\`
            (\`id\`, \`name\`, \`category\`, \`base_price\`, \`image\`, \`short_desc\`,
             \`is_best_seller\`, \`is_new_arrival\`, \`is_out_of_stock\`,
+            \`stock_quantity\`, \`stock_unit\`,
             \`sweetness_level\`, \`caffeine_level\`, \`sourness_level\`, \`creaminess_level\`, \`flavor_tags\`)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
            \`name\` = VALUES(\`name\`),
            \`category\` = VALUES(\`category\`),
@@ -793,6 +1277,8 @@ export async function syncCatalogToMysql(
            \`is_best_seller\` = VALUES(\`is_best_seller\`),
            \`is_new_arrival\` = VALUES(\`is_new_arrival\`),
            \`is_out_of_stock\` = VALUES(\`is_out_of_stock\`),
+           \`stock_quantity\` = COALESCE(VALUES(\`stock_quantity\`), \`stock_quantity\`),
+           \`stock_unit\` = COALESCE(VALUES(\`stock_unit\`), \`stock_unit\`),
            \`sweetness_level\` = VALUES(\`sweetness_level\`),
            \`caffeine_level\` = VALUES(\`caffeine_level\`),
            \`sourness_level\` = VALUES(\`sourness_level\`),
@@ -808,6 +1294,8 @@ export async function syncCatalogToMysql(
             Boolean(p.isBestSeller),
             Boolean(p.isNewArrival),
             Boolean(p.isOutOfStock),
+            stock,
+            unit,
             p.sweetnessLevel ?? attr.sweetness,
             p.caffeineScore ?? (attr.hasCaffeine ? attr.strength : 1),
             p.sournessLevel ?? (attr.flavorProfile === 'Trái cây' ? 4 : 1),
@@ -864,3 +1352,115 @@ export async function syncCatalogToMysql(
     console.warn('[MySQL] syncCatalogToMysql failed:', err instanceof Error ? err.message : err);
   }
 }
+
+export async function queryCrossSellProductsMysql(
+  productId: string,
+  limit = 3
+): Promise<Array<{ productId: string; pairCount: number }>> {
+  if (!pool || !isMysqlConnected) return [];
+  const safeLimit = Math.min(10, Math.max(1, Math.floor(Number(limit) || 3)));
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT oi2.product_id AS productId, COUNT(*) AS freq
+       FROM \`order_items\` oi1
+       INNER JOIN \`order_items\` oi2 ON oi1.order_id = oi2.order_id
+       INNER JOIN \`orders\` o ON o.id = oi1.order_id
+       WHERE oi1.product_id = ?
+         AND oi2.product_id != ?
+         AND o.status != 'cancelled'
+       GROUP BY oi2.product_id
+       ORDER BY freq DESC
+       LIMIT ?`,
+      [productId, productId, safeLimit]
+    );
+    return rows.map((r) => ({
+      productId: String(r.productId),
+      pairCount: Number(r.freq || 0),
+    }));
+  } catch (err) {
+    console.warn(
+      '[MySQL] queryCrossSellProductsMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export async function querySwipeInteractedIdsMysql(actorId: string): Promise<string[]> {
+  if (!pool || !isMysqlConnected || !actorId) return [];
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT \`product_id\`
+       FROM \`interactions\`
+       WHERE \`user_id\` = ? AND \`action\` IN ('like', 'dislike')
+       GROUP BY \`product_id\`
+       ORDER BY MAX(\`created_at\`) DESC
+       LIMIT 100`,
+      [actorId]
+    );
+    return rows.map((r) => String(r.product_id));
+  } catch (err) {
+    console.warn(
+      '[MySQL] querySwipeInteractedIdsMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export async function queryRecentlyViewedMysql(
+  actorId: string,
+  limit = 5
+): Promise<string[]> {
+  if (!pool || !isMysqlConnected || !actorId) return [];
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(Number(limit) || 5)));
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT \`product_id\`
+       FROM \`interactions\`
+       WHERE \`user_id\` = ? AND \`action\` IN ('view', 'click')
+       GROUP BY \`product_id\`
+       ORDER BY MAX(\`created_at\`) DESC
+       LIMIT ?`,
+      [actorId, safeLimit]
+    );
+    return rows.map((r) => String(r.product_id));
+  } catch (err) {
+    console.warn(
+      '[MySQL] queryRecentlyViewedMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export async function queryTrending24hMysql(
+  limit = 4
+): Promise<Array<{ productId: string; purchaseCount: number }>> {
+  if (!pool || !isMysqlConnected) return [];
+  const safeLimit = Math.min(12, Math.max(1, Math.floor(Number(limit) || 4)));
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT \`product_id\` AS productId, COUNT(*) AS purchaseCount
+       FROM \`interactions\`
+       WHERE \`action\` = 'purchase'
+         AND \`created_at\` >= NOW() - INTERVAL 24 HOUR
+       GROUP BY \`product_id\`
+       ORDER BY purchaseCount DESC
+       LIMIT ?`,
+      [safeLimit]
+    );
+    return rows.map((r) => ({
+      productId: String(r.productId),
+      purchaseCount: Number(r.purchaseCount || 0),
+    }));
+  } catch (err) {
+    console.warn(
+      '[MySQL] queryTrending24hMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+

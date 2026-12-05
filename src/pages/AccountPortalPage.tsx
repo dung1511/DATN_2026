@@ -9,6 +9,7 @@ import {
 import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
 import { AddressModal, OrderDetailModal, PasswordModal } from '../components/Modals';
+import { isTerminalOrderStatus, ORDER_STATUS_META } from '../utils/orderStatus';
 
 interface AccountPortalPageProps {
   activeTab: 'profile' | 'orders' | 'addresses';
@@ -24,6 +25,7 @@ interface AccountPortalPageProps {
   onSetDefaultAddress: (id: string) => void;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
+  onOpenActivity?: (orderId: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -41,6 +43,7 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
   onSetDefaultAddress,
   onSelectProduct,
   onQuickAdd,
+  onOpenActivity,
   onNotify,
 }) => {
   const [name, setName] = useState(user.name);
@@ -50,7 +53,7 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
   const [gender, setGender] = useState<'Nữ' | 'Nam' | 'Khác'>(user.gender);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
-  const [orderFilter, setOrderFilter] = useState<'all' | 'delivered' | 'cancelled'>('all');
+  const [orderFilter, setOrderFilter] = useState<'all' | 'active' | 'delivered' | 'cancelled'>('all');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
   const [addressModalOpen, setAddressModalOpen] = useState(false);
@@ -68,7 +71,11 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
 
   const filteredOrders = orders.filter((o) => {
     if (orderFilter === 'all') return true;
-    return o.status === orderFilter;
+    if (orderFilter === 'active') return !isTerminalOrderStatus(o.status);
+    if (orderFilter === 'delivered') {
+      return o.status === 'delivered' || o.status === 'completed';
+    }
+    return o.status === 'cancelled';
   });
 
   const handleProfileSave = (e: React.FormEvent) => {
@@ -440,19 +447,22 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                   </h1>
                 </div>
 
-                <div className="inline-flex p-1 rounded-full bg-surface-container-lowest border border-outline-variant/45 self-start">
+                <div className="inline-flex p-1 rounded-full bg-surface-container-lowest border border-outline-variant/45 self-start overflow-x-auto max-w-full">
                   {[
                     { id: 'all', label: 'Tất cả' },
-                    { id: 'delivered', label: 'Đã giao' },
+                    { id: 'active', label: 'Đang xử lý' },
+                    { id: 'delivered', label: 'Hoàn thành' },
                     { id: 'cancelled', label: 'Đã hủy' },
                   ].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() =>
-                        setOrderFilter(tab.id as 'all' | 'delivered' | 'cancelled')
+                        setOrderFilter(
+                          tab.id as 'all' | 'active' | 'delivered' | 'cancelled'
+                        )
                       }
-                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                         orderFilter === tab.id
                           ? 'bg-espresso text-[#faf4ea]'
                           : 'text-on-surface-variant hover:text-espresso'
@@ -473,8 +483,8 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                   </div>
                 ) : (
                   filteredOrders.map((order) => {
-                    const isDelivered = order.status === 'delivered';
                     const isCancelled = order.status === 'cancelled';
+                    const statusMeta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
                     return (
                       <div
                         key={order.id}
@@ -491,15 +501,9 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                             </span>
                           </div>
                           <span
-                            className={`px-3 py-1 rounded-full text-xs font-semibold ${
-                              isDelivered
-                                ? 'bg-surface-container text-primary'
-                                : isCancelled
-                                ? 'bg-error-container text-on-error-container'
-                                : 'bg-amber/20 text-espresso'
-                            }`}
+                            className={`px-3 py-1 rounded-full border text-xs font-semibold ${statusMeta.badgeClass}`}
                           >
-                            {order.statusLabel}
+                            {statusMeta.label}
                           </span>
                         </div>
 
@@ -545,6 +549,16 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2.5">
+                            {onOpenActivity && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenActivity(order.id)}
+                                className="px-4 py-2 rounded-full border border-[#2C4C35]/40 bg-[#E8EFE5]/60 text-xs font-bold text-[#2C4C35] hover:bg-[#E8EFE5] transition-colors cursor-pointer flex items-center gap-1.5"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">timeline</span>
+                                <span>Theo dõi realtime</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setSelectedOrder(order)}

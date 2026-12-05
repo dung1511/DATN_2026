@@ -1,0 +1,362 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Order, ScreenRoute } from '../types';
+import { formatVnd } from '../data/dauData';
+import { SafeImage } from '../components/SafeImage';
+import { StatusTimeline } from '../components/StatusTimeline';
+import { isTerminalOrderStatus, ORDER_STATUS_META } from '../utils/orderStatus';
+
+interface OrderActivityPageProps {
+  orderId: string | null;
+  fallbackOrders: Order[];
+  onSelectOrderId: (id: string) => void;
+  onSyncOrder?: (updatedOrder: Order) => void;
+  onNavigate: (route: ScreenRoute) => void;
+}
+
+export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
+  orderId,
+  fallbackOrders,
+  onSelectOrderId,
+  onSyncOrder,
+  onNavigate,
+}) => {
+  const [order, setOrder] = useState<Order | null>(() => {
+    if (!orderId) return fallbackOrders[0] || null;
+    const norm = orderId.replace(/^#/, '').toLowerCase();
+    return (
+      fallbackOrders.find(
+        (o) =>
+          o.id.toLowerCase() === orderId.toLowerCase() ||
+          o.id.replace(/^#/, '').toLowerCase() === norm
+      ) || null
+    );
+  });
+  const [recentOrders, setRecentOrders] = useState<Order[]>(fallbackOrders);
+  const [loading, setLoading] = useState(Boolean(orderId));
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const activeOrderId = orderId || order?.id || recentOrders[0]?.id || null;
+
+  const fetchOrderDetail = useCallback(
+    async (targetId: string, silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetch(
+          `/api/orders/${encodeURIComponent(targetId)}`
+        );
+        if (!res.ok) {
+          if (res.status === 404) {
+            setErrorMessage(
+              `Không tìm thấy đơn hàng ${targetId} trên hệ thống.`
+            );
+          }
+          return;
+        }
+        const data = await res.json();
+        if (data.order) {
+          const freshOrder = data.order as Order;
+          setOrder(freshOrder);
+          setErrorMessage(null);
+          onSyncOrder?.(freshOrder);
+        }
+      } catch {
+        // giữ nguyên dữ liệu local fallback nếu mạng chập chờn
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [onSyncOrder]
+  );
+
+  // Tải danh sách đơn gần đây để người dùng có thể chuyển đổi nhanh giữa các đơn đang theo dõi
+  useEffect(() => {
+    fetch('/api/orders')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.orders) && data.orders.length > 0) {
+          setRecentOrders(data.orders as Order[]);
+          if (!orderId && !order) {
+            setOrder(data.orders[0] as Order);
+            onSelectOrderId(data.orders[0].id);
+          }
+        }
+      })
+      .catch(() => undefined);
+  }, [onSelectOrderId, order, orderId]);
+
+  // Fetch ngay khi activeOrderId thay đổi
+  useEffect(() => {
+    if (!activeOrderId) {
+      setLoading(false);
+      return;
+    }
+    const norm = activeOrderId.replace(/^#/, '').toLowerCase();
+    const localMatch = fallbackOrders.find(
+      (o) =>
+        o.id.toLowerCase() === activeOrderId.toLowerCase() ||
+        o.id.replace(/^#/, '').toLowerCase() === norm
+    );
+    if (localMatch && (!order || order.id !== localMatch.id)) {
+      setOrder(localMatch);
+    }
+    void fetchOrderDetail(activeOrderId, false);
+  }, [activeOrderId, fallbackOrders, fetchOrderDetail]);
+
+  // Polling realtime mỗi 3 giây khi đơn chưa kết thúc
+  useEffect(() => {
+    if (!activeOrderId) return;
+    if (order && isTerminalOrderStatus(order.status)) return;
+
+    const timer = window.setInterval(() => {
+      void fetchOrderDetail(activeOrderId, true);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [activeOrderId, fetchOrderDetail, order]);
+
+  const statusMeta = useMemo(
+    () =>
+      order
+        ? ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending
+        : ORDER_STATUS_META.pending,
+    [order]
+  );
+
+  const switchableOrders = useMemo(() => {
+    const map = new Map<string, Order>();
+    for (const o of [...recentOrders, ...fallbackOrders]) {
+      if (!map.has(o.id)) map.set(o.id, o);
+    }
+    return Array.from(map.values()).slice(0, 6);
+  }, [fallbackOrders, recentOrders]);
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-outline-variant/40 pb-5">
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => onNavigate('menu')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+            <span>Quay lại Thực đơn DAU Tea</span>
+          </button>
+          <h1 className="font-display text-2xl sm:text-3xl font-bold text-espresso">
+            Hoạt động &amp; Theo dõi đơn hàng
+          </h1>
+          <p className="text-xs sm:text-sm text-on-surface-variant">
+            Cập nhật từng bước từ lúc nhân viên nhận đơn, pha chế cho tới khi giao tận tay bạn.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          {activeOrderId && (
+            <button
+              type="button"
+              onClick={() => void fetchOrderDetail(activeOrderId, false)}
+              className="min-h-[40px] px-4 py-2 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-xs font-semibold text-espresso flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <span className="material-symbols-outlined text-[17px]">refresh</span>
+              <span>Làm mới ngay</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('account-orders')}
+            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-xs font-semibold cursor-pointer whitespace-nowrap"
+          >
+            Lịch sử đơn hàng
+          </button>
+        </div>
+      </div>
+
+      {/* Bộ chọn nhanh các đơn gần đây */}
+      {switchableOrders.length > 1 && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <span className="text-xs font-semibold text-on-surface-variant whitespace-nowrap mr-1">
+            Đơn gần đây:
+          </span>
+          {switchableOrders.map((item) => {
+            const isActive = order?.id === item.id;
+            const meta = ORDER_STATUS_META[item.status] || ORDER_STATUS_META.pending;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectOrderId(item.id)}
+                className={`px-3.5 py-2 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center gap-2 ${
+                  isActive
+                    ? 'bg-[#2C4C35] border-[#2C4C35] text-[#FAF6EE]'
+                    : 'bg-white border-[#E4DDD0] text-espresso hover:bg-[#FAF7F2]'
+                }`}
+              >
+                <span className="font-mono-num">{item.id}</span>
+                <span
+                  className={`text-[11px] ${
+                    isActive ? 'text-[#E6C69F]' : 'text-on-surface-variant'
+                  }`}
+                >
+                  · {meta.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {loading && !order ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-pulse">
+          <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-5">
+            <div className="h-7 w-48 bg-[#EFE9DD] rounded" />
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="flex items-center gap-4">
+                <div className="w-9 h-9 rounded-full bg-[#EFE9DD]" />
+                <div className="h-5 flex-1 bg-[#FAF7F2] rounded" />
+              </div>
+            ))}
+          </div>
+          <div className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-4">
+            <div className="h-6 w-40 bg-[#EFE9DD] rounded" />
+            <div className="h-24 bg-[#FAF7F2] rounded-2xl" />
+            <div className="h-24 bg-[#FAF7F2] rounded-2xl" />
+          </div>
+        </div>
+      ) : !order ? (
+        <div className="bg-white border border-[#E4DDD0] rounded-3xl p-12 text-center space-y-4">
+          <div className="w-16 h-16 rounded-2xl bg-[#FAF7F2] border border-[#E4DDD0] text-[#2C4C35] flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-[32px]">receipt_long</span>
+          </div>
+          <h2 className="font-display text-xl font-bold text-espresso">
+            {errorMessage || 'Bạn chưa có đơn hàng nào để theo dõi'}
+          </h2>
+          <p className="text-sm text-on-surface-variant max-w-md mx-auto">
+            Hãy chọn món yêu thích từ thực đơn DAU Tea và đặt đơn để theo dõi tiến trình pha chế, giao hàng từng bước tại đây.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('menu')}
+            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-sm font-bold cursor-pointer"
+          >
+            Khám phá Thực đơn ngay
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Cột trái: Timeline 7 bước realtime */}
+          <section className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EFE9DD]">
+              <div>
+                <p className="text-xs text-on-surface-variant">Mã đơn hàng</p>
+                <h2 className="font-mono-num text-xl sm:text-2xl font-bold text-espresso">
+                  {order.id}
+                </h2>
+              </div>
+              <span
+                className={`px-3.5 py-1.5 rounded-xl border text-xs font-bold ${statusMeta.badgeClass}`}
+              >
+                {statusMeta.label}
+              </span>
+            </div>
+
+            <StatusTimeline order={order} />
+          </section>
+
+          {/* Cột phải: Thông tin nhận hàng & Chi tiết món */}
+          <aside className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-5">
+            <h3 className="font-display text-lg font-bold text-espresso border-b border-[#EFE9DD] pb-3">
+              Chi tiết đơn hàng
+            </h3>
+
+            <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFE9DD] space-y-1.5 text-xs">
+              <p className="font-bold text-espresso text-sm">
+                {order.recipientName} ·{' '}
+                <span className="font-mono-num text-primary">
+                  {order.recipientPhone}
+                </span>
+              </p>
+              <p className="text-on-surface-variant leading-relaxed">
+                Giao tới: {order.deliveryAddress}
+              </p>
+              {order.deliverySpeedNote && (
+                <p className="text-[#9A5B00] font-medium">
+                  {order.deliverySpeedNote}
+                </p>
+              )}
+              {order.staffName && (
+                <p className="text-[#2C4C35] font-semibold">
+                  Nhân viên phụ trách: {order.staffName}
+                </p>
+              )}
+              <p className="font-mono-num text-on-surface-variant">
+                Đặt lúc: {order.date} · {order.paymentMethod}
+              </p>
+            </div>
+
+            <div className="space-y-3">
+              {order.items.map((item, idx) => (
+                <div
+                  key={`${order.id}-item-${idx}`}
+                  className="flex items-center gap-3 pb-3 border-b border-[#F4EEE3] last:border-b-0 last:pb-0"
+                >
+                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#FAF7F2] shrink-0">
+                    <SafeImage
+                      src={item.image}
+                      alt={item.name}
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold text-espresso truncate">
+                      {item.name}
+                    </p>
+                    <p className="text-xs text-on-surface-variant">
+                      {item.optionsSummary} ·{' '}
+                      <span className="font-mono-num font-semibold">
+                        ×{item.quantity}
+                      </span>
+                    </p>
+                  </div>
+                  <span className="font-mono-num text-sm font-bold text-espresso shrink-0">
+                    {formatVnd(item.unitPrice * item.quantity)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="pt-3 border-t border-[#EFE9DD] space-y-2 text-xs">
+              <div className="flex justify-between text-on-surface-variant">
+                <span>Tạm tính</span>
+                <span className="font-mono-num font-medium">
+                  {formatVnd(order.subtotal)}
+                </span>
+              </div>
+              <div className="flex justify-between text-on-surface-variant">
+                <span>Phí giao hàng</span>
+                <span className="font-mono-num font-medium">
+                  {order.shippingFee === 0 ? 'Miễn phí' : formatVnd(order.shippingFee)}
+                </span>
+              </div>
+              {order.discount > 0 && (
+                <div className="flex justify-between text-terracotta font-medium">
+                  <span>Giảm giá</span>
+                  <span className="font-mono-num">
+                    -{formatVnd(order.discount)}
+                  </span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-[#EFE9DD] flex justify-between items-baseline text-sm">
+                <span className="font-display font-bold text-base text-espresso">
+                  Tổng thanh toán
+                </span>
+                <span className="font-mono-num font-bold text-lg text-[#2C4C35]">
+                  {formatVnd(order.total)}
+                </span>
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+};

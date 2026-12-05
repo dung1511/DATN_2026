@@ -32,6 +32,8 @@ import {
   UserSegmentAnalyticsFilter,
 } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
+import { StatusTimeline } from '../components/StatusTimeline';
+import { ORDER_STATUS_META } from '../utils/orderStatus';
 
 type AdminTab =
   | 'overview'
@@ -53,7 +55,7 @@ interface AdminPageProps {
   onAddProduct: (product: Product) => void;
   onUpdateProduct: (product: Product) => void;
   onDeleteProduct: (productId: string) => void;
-  onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  onUpdateOrderStatus?: (orderId: string, status: OrderStatus) => void;
   onUpdateCustomer: (customer: ManagedCustomerRecord) => void;
   onNavigate: (route: ScreenRoute) => void;
   onSignOut: () => void;
@@ -179,8 +181,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   );
 
   // Order Management State
-  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | 'pending' | 'preparing_group' | 'delivery_group' | 'completed_group' | 'cancelled'
+  >('all');
   const [orderSearch, setOrderSearch] = useState('');
+  const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
 
   // Lọc đơn hàng theo bộ lọc thời gian Admin chọn
   const filteredOrders = useMemo(
@@ -356,7 +361,30 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const filteredOrdersTable = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return filteredOrders.filter((o) => {
-      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false;
+      if (orderStatusFilter === 'pending' && o.status !== 'pending') return false;
+      if (
+        orderStatusFilter === 'preparing_group' &&
+        o.status !== 'confirmed' &&
+        o.status !== 'preparing'
+      ) {
+        return false;
+      }
+      if (
+        orderStatusFilter === 'delivery_group' &&
+        o.status !== 'ready' &&
+        o.status !== 'delivering' &&
+        o.status !== 'arrived'
+      ) {
+        return false;
+      }
+      if (
+        orderStatusFilter === 'completed_group' &&
+        o.status !== 'completed' &&
+        o.status !== 'delivered'
+      ) {
+        return false;
+      }
+      if (orderStatusFilter === 'cancelled' && o.status !== 'cancelled') return false;
       if (q) {
         return (
           o.id.toLowerCase().includes(q) ||
@@ -2355,12 +2383,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-[#F4EEE3] rounded-lg">
+                <div className="flex items-center gap-1 p-1 bg-[#F4EEE3] rounded-lg overflow-x-auto max-w-full">
                   {(
                     [
                       { id: 'all', label: 'Tất cả' },
-                      { id: 'delivered', label: 'Thành công' },
-                      { id: 'processing', label: 'Đang xử lý' },
+                      { id: 'pending', label: 'Chờ xác nhận' },
+                      { id: 'preparing_group', label: 'Đang pha chế' },
+                      { id: 'delivery_group', label: 'Giao hàng' },
+                      { id: 'completed_group', label: 'Hoàn thành' },
                       { id: 'cancelled', label: 'Đã hủy' },
                     ] as const
                   ).map((st) => (
@@ -2396,56 +2426,61 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           <th className="py-3 px-4">Chi tiết món</th>
                           <th className="py-3 px-4 text-right">Tổng tiền</th>
                           <th className="py-3 px-4">Trạng thái</th>
+                          <th className="py-3 px-4 text-right">Timeline</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0EAE0] text-sm">
-                        {filteredOrdersTable.map((order) => (
-                          <tr key={order.id} className="hover:bg-[#FAF7F2]/80">
-                            <td className="py-3 px-4 font-mono-num font-bold text-espresso whitespace-nowrap">
-                              {order.id}
-                            </td>
-                            <td className="py-3 px-4 font-mono-num text-xs text-on-surface-variant whitespace-nowrap">
-                              {order.date}
-                            </td>
-                            <td className="py-3 px-4">
-                              <p className="font-semibold text-espresso">
-                                {order.recipientName}
-                              </p>
-                              <p className="font-mono-num text-xs text-on-surface-variant">
-                                {order.recipientPhone}
-                              </p>
-                            </td>
-                            <td className="py-3 px-4 text-xs text-on-surface-variant max-w-xs">
-                              {order.items
-                                .map((it) => `${it.name} (×${it.quantity})`)
-                                .join(', ')}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono-num font-bold text-primary whitespace-nowrap">
-                              {formatVnd(order.total)}
-                            </td>
-                            <td className="py-3 px-4 whitespace-nowrap">
-                              <select
-                                value={order.status}
-                                onChange={(e) => {
-                                  const next = e.target.value as OrderStatus;
-                                  onUpdateOrderStatus(order.id, next);
-                                  onNotify(`Đã cập nhật trạng thái đơn ${order.id}.`);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer focus:outline-none ${
-                                  order.status === 'delivered'
-                                    ? 'border-[#16A34A]/40 bg-[#f1fbf5] text-[#16A34A]'
-                                    : order.status === 'processing'
-                                    ? 'border-[#D97706]/40 bg-amber/10 text-[#9a6700]'
-                                    : 'border-error/40 bg-error-container/30 text-error'
-                                }`}
-                              >
-                                <option value="delivered">Đã giao thành công</option>
-                                <option value="processing">Đang pha chế &amp; Giao</option>
-                                <option value="cancelled">Đã hủy</option>
-                              </select>
-                            </td>
-                          </tr>
-                        ))}
+                        {filteredOrdersTable.map((order) => {
+                          const meta =
+                            ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
+                          return (
+                            <tr key={order.id} className="hover:bg-[#FAF7F2]/80">
+                              <td className="py-3 px-4 font-mono-num font-bold text-espresso whitespace-nowrap">
+                                {order.id}
+                              </td>
+                              <td className="py-3 px-4 font-mono-num text-xs text-on-surface-variant whitespace-nowrap">
+                                {order.date}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-espresso">
+                                  {order.recipientName}
+                                </p>
+                                <p className="font-mono-num text-xs text-on-surface-variant">
+                                  {order.recipientPhone}
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-xs text-on-surface-variant max-w-xs">
+                                {order.items
+                                  .map((it) => `${it.name} (×${it.quantity})`)
+                                  .join(', ')}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono-num font-bold text-primary whitespace-nowrap">
+                                {formatVnd(order.total)}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span
+                                  className={`inline-block px-2.5 py-1 rounded-lg border text-xs font-semibold ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                                {order.staffName && (
+                                  <p className="text-[11px] text-on-surface-variant mt-1">
+                                    NV: {order.staffName}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectingOrder(order)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] bg-[#FAF7F2] hover:bg-[#EFE9DD] text-xs font-semibold text-espresso cursor-pointer"
+                                >
+                                  Xem timeline
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -2882,6 +2917,40 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+       * MODAL XEM TIMELINE TRẠNG THÁI ĐƠN HÀNG (ADMIN)
+       * ===================================================================== */}
+      {inspectingOrder && (
+        <div className="fixed inset-0 z-50 bg-on-surface/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-xl bg-white rounded-2xl shadow-zen-lg border border-[#E4DDD0] overflow-hidden">
+            <div className="px-6 py-4 border-b border-[#EFE9DD] flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-bold text-espresso">
+                  Timeline đơn hàng <span className="font-mono-num">{inspectingOrder.id}</span>
+                </h3>
+                <p className="text-xs text-on-surface-variant">
+                  {inspectingOrder.recipientName} · {inspectingOrder.recipientPhone} ·{' '}
+                  <strong className="font-mono-num text-primary">
+                    {formatVnd(inspectingOrder.total)}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingOrder(null)}
+                className="w-8 h-8 rounded-lg hover:bg-[#F4EEE3] flex items-center justify-center cursor-pointer"
+                aria-label="Đóng"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+            <div className="p-6 max-h-[75vh] overflow-y-auto">
+              <StatusTimeline order={inspectingOrder} compact />
             </div>
           </div>
         </div>

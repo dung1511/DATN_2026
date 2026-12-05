@@ -242,8 +242,8 @@ export function buildSeededStoreOrders(referenceDate = new Date()): Order[] {
       id: '#DAU2038',
       userId: 'cus-05',
       date: formatDateAtOffset(referenceDate, 0, 14, 25),
-      status: 'processing',
-      statusLabel: 'Đang pha chế & Giao hàng',
+      status: 'preparing',
+      statusLabel: 'Đang pha chế món',
       items: [
         makeOrderItem('cacao-nong-moc', 1, 'Size L • Ấm nóng 65°C', 65000),
         makeOrderItem('banh-flan-cot-dua', 2, 'Phần tiêu chuẩn'),
