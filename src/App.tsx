@@ -130,7 +130,13 @@ export default function App() {
   const [activityOrderId, setActivityOrderId] = useState<string | null>(
     initialMenuNav.activityOrderId
   );
-  const [staffToken, setStaffToken] = useState<string | null>(null);
+  const [staffToken, setStaffToken] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem('dau_staff_session_token');
+    } catch {
+      return null;
+    }
+  });
   const [selectedProductId, setSelectedProductId] = useState<string>('tra-dao-cam-sa');
 
   const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
@@ -1487,23 +1493,42 @@ export default function App() {
       token: string
     ) => {
       setStaffToken(token);
+      try {
+        sessionStorage.setItem('dau_staff_session_token', token);
+      } catch {
+        // ignore storage errors
+      }
+      const isAdmin = staffUser.role === 'admin';
       setUser((prev) => ({
         ...prev,
         id: staffUser.id,
         role: staffUser.role,
         name: staffUser.name,
         phone: staffUser.phone,
-        tier: 'Nhân viên DAU Tea',
+        tier: isAdmin ? 'Quản trị viên DAU' : 'Nhân viên DAU Tea',
         isSignedIn: true,
       }));
-      setSnackbarMessage(`Xin chào ${staffUser.name} — Đang mở Staff Dashboard.`);
-      navigate('staff');
+      setSnackbarMessage(
+        isAdmin
+          ? 'Đăng nhập Quản trị viên thành công — Đang mở Bảng điều khiển DAU.'
+          : `Xin chào ${staffUser.name} — Đang mở Staff Dashboard.`
+      );
+      navigate(isAdmin ? 'admin' : 'staff');
     },
     [navigate]
   );
 
-  const handleSignOut = useCallback(() => {
+  const handleClearSessionToken = useCallback(() => {
     setStaffToken(null);
+    try {
+      sessionStorage.removeItem('dau_staff_session_token');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    handleClearSessionToken();
     setUser((prev) => ({
       ...prev,
       role: 'customer',
@@ -1826,6 +1851,9 @@ export default function App() {
         {isAdminWorkspace && (
           <AdminPage
             user={user}
+            adminToken={staffToken}
+            onAdminAuthenticated={handleStaffAuthSuccess}
+            onClearAdminToken={handleClearSessionToken}
             products={products}
             allOrders={allStoreOrders}
             customers={managedCustomers}

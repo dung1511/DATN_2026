@@ -238,6 +238,7 @@ export interface ManagedCustomerRecord {
   tastePreferences?: TastePreferences;
   segmentOverride?: CustomerSegmentType;
   role?: 'customer' | 'staff' | 'admin';
+  experimentGroup?: ExperimentGroup;
 }
 
 export interface AlgorithmSettings {
@@ -277,6 +278,7 @@ export interface InteractionEvent {
   action: InteractionAction;
   source: InteractionSource;
   is_recommended: boolean;
+  experiment_variant?: ExperimentGroup | string;
   timestamp: string;
 }
 
@@ -358,5 +360,57 @@ export interface TrendingProductItem {
   purchaseCount24h: number;
   isFallback?: boolean;
 }
+
+export type ExperimentGroup = 'A' | 'B' | 'control';
+
+export type ABAlgorithmType =
+  | 'hybrid'
+  | 'bestseller_only'
+  | 'content_only'
+  | 'collab_only';
+
+export interface ABTestingConfig {
+  isActive: boolean;
+  groupAAlgorithm: ABAlgorithmType;
+  groupBAlgorithm: ABAlgorithmType;
+  splitRatio: number; // 10 - 90 (% user vào Nhóm A)
+  updatedAt?: string;
+}
+
+export interface ABGroupMetrics {
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  revenue: number;
+  ctr: number;
+  conversionRate: number;
+  usersCount: number;
+}
+
+export interface ABDailyTrendPoint {
+  date: string;
+  revenueA: number;
+  revenueB: number;
+  clicksA: number;
+  clicksB: number;
+}
+
+export interface ABTestingStatsResponse {
+  period: '7d' | '30d' | 'all';
+  isActive: boolean;
+  config: ABTestingConfig;
+  groupA: ABGroupMetrics;
+  groupB: ABGroupMetrics;
+  deltas: {
+    ctrPercentDiff: number;
+    conversionPercentDiff: number;
+    revenuePercentDiff: number;
+    summaryText: string;
+  };
+  dailyTrend: ABDailyTrendPoint[];
+  conclusion: string;
+  hasEnoughData: boolean;
+}
+
 
 

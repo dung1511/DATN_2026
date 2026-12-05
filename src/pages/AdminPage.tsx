@@ -34,10 +34,12 @@ import {
 import { SafeImage } from '../components/SafeImage';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { ORDER_STATUS_META } from '../utils/orderStatus';
+import { ABTestingDashboard } from '../components/admin/ABTestingDashboard';
 
 type AdminTab =
   | 'overview'
   | 'recommend_analytics'
+  | 'ab_testing'
   | 'algorithm'
   | 'products'
   | 'customers'
@@ -46,6 +48,12 @@ type ProductRankBy = 'revenue' | 'quantity' | 'reorder';
 
 interface AdminPageProps {
   user: UserProfile;
+  adminToken?: string | null;
+  onAdminAuthenticated?: (
+    user: { id: string; name: string; phone: string; role: 'staff' | 'admin' },
+    token: string
+  ) => void;
+  onClearAdminToken?: () => void;
   products: Product[];
   allOrders: Order[];
   customers: ManagedCustomerRecord[];
@@ -95,6 +103,9 @@ function getTodayIso(): string {
 
 export const AdminPage: React.FC<AdminPageProps> = ({
   user,
+  adminToken = null,
+  onAdminAuthenticated,
+  onClearAdminToken,
   products,
   allOrders,
   customers,
@@ -594,6 +605,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const tabItems: { id: AdminTab; label: string; icon: string }[] = [
     { id: 'overview', label: 'Thống kê doanh thu', icon: 'analytics' },
     { id: 'recommend_analytics', label: 'Thống kê Gợi ý', icon: 'query_stats' },
+    { id: 'ab_testing', label: 'A/B Testing', icon: 'science' },
     { id: 'algorithm', label: 'Cấu hình Thuật toán', icon: 'tune' },
     { id: 'products', label: 'Món & Thuộc tính', icon: 'restaurant_menu' },
     { id: 'customers', label: 'Người dùng & Gu', icon: 'group' },
@@ -1706,6 +1718,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* =================================================================
+           * TAB: A/B TESTING (ĐO LƯỜNG THUẬT TOÁN)
+           * ================================================================= */}
+          {activeTab === 'ab_testing' && (
+            <ABTestingDashboard
+              adminToken={adminToken}
+              onAdminAuthenticated={onAdminAuthenticated}
+              onClearAdminToken={onClearAdminToken}
+              onNotify={onNotify}
+            />
           )}
 
           {/* =================================================================

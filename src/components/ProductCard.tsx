@@ -120,13 +120,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({
       className="group bg-surface-container-lowest rounded-[1.5rem] p-3.5 hover:-translate-y-0.5 hover:shadow-zen border border-outline-variant/45 transition-all duration-300 flex flex-col cursor-pointer"
     >
       <div
-        className={`relative overflow-hidden rounded-2xl bg-surface-container-low mb-3.5 ${
+        className={`relative overflow-hidden rounded-2xl bg-[#F4EEE3] mb-3.5 ${
           compact ? 'aspect-[4/3]' : 'aspect-square'
         }`}
       >
         <SafeImage
           src={product.image}
           alt={product.name}
+          fallbackLabel={product.name}
+          loading="lazy"
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
         />
         {renderBadge()}

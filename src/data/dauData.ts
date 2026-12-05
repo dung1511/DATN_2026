@@ -10,8 +10,7 @@ import {
   UserProfile,
 } from '../types';
 
-export const DAU_LOGO_URL =
-  'https://lh3.googleusercontent.com/aida/ALJJyrAUCVmKuctaftgV_ORT4bRGWN5Y_YF4OOQZH8Z_3jPYCk33kZxCSgmtdQhG2z66AWBVOJe2nX-zPBl3TTq0jxfVLymAn9lJOmA0pjlQli0p4yqHfmvBiVAGOnRUSwUFBoi5PXTkaVN0cewlQUQ1FnEo4QC1BL_T1nUNT0RLIrxVvRc3yRlfpudje7SnVxrxEuIU0TLX9YUk8CZwon1kPylg0RPEbBACpD3tuBNf040I';
+export const DAU_LOGO_URL = '/images/dau-tea-emblem.jpg';
 
 export const AN_YEN_AVATAR_URL =
   'https://lh3.googleusercontent.com/aida-public/AB6AXuC8eLZ73R6M3RGLQ8EXCPAVKHdFwg0ns-7VSwtXiHm42UpSKHbABYCXl5nXqIv1RE3ra9gB-_RX30vOMCLHyd6JHzX7sUh5tuGSQBJxc0D3ExnNBQBg2eazMdcfGcxcM_A7M-Y5ilXTmdvXMK2gk1cjLkzJGNg9IFUwOCYOsnw41qLpy0OJY6YmaJS4-ZLecAzrkZsaIdQZYlKrNwX87VkgljuYfd94kFuFlLpuRAY';
@@ -27,8 +26,7 @@ export const STORY_IMAGES = {
     'https://lh3.googleusercontent.com/aida-public/AB6AXuA6dLpOtqnbksc9iy3SmQMeT64JUjMqDMZ6FKse9YqHZNYJ8gmN6GyoFCWw-_tMZ4W91Mt0ZXLtBPpFcwYDLfigLE4vPQQHweP7uinNK1SgaUfRJQcC1njuf-sH_giQn0-Noup6ioNvq5K1ePebldK1y3B_zMyR5o99GtQqUDMF-h8b9VJYnCmwTthPRJHon5GPPNayE3R-aNvR4rnn8wTpYzE46-PoLaNBEHyUAd0',
   lotus:
     'https://lh3.googleusercontent.com/aida-public/AB6AXuCwNDMOzIkz4zUyhPZbGiQVA9jT7JqwCQB09GI5hbVjsxjiVvb-z9cFWBVm9zN-SklkZLa7FU_KNdSzf1QmTpsTqxFkLRSw-RzVvrNEzQtd7vTXQz58mBUjpEXTRkW6AxTRm-OoZPeWF8y7k6iv2QggCUgt34_oIFvNNnN-eCP_haaE7YzjcTmlK8a9Ll5lA5p5yzrMC3fmuNHdubEpf4Mipo1mX5pxFmTnsSAH6m4',
-  teapotCraft:
-    'https://lh3.googleusercontent.com/aida-public/AB6AXuBR9-uhqeSK8_CtG9AxRqe2Y90Npamgf1u96bF79XSVDsmKLar8XSwbU0G2gbz72Vk66RSAridcpQvPqzBkfH4eWWRhlY2HCQmTIFljgNUWR8PaeuxUSV2zufL1Be9QSrWhxI3_E3ggs-RhNcg1BQFQ5VJWc0SZihUrnJ_452KK-jG3Ij8oWgHcwNPMgV7atXptpPW-JHGzBvtpOcZUJQJqKQW_cE_wZhpYVaSoUF',
+  teapotCraft: '/images/story-teapot-craft.jpg',
 };
 
 export const FREESHIP_THRESHOLD = 150000;
@@ -168,10 +166,9 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 68000,
-    image:
-      'https://lh3.googleusercontent.com/aida/ALJJyrBK-MoTVwvkx4d728JW-y6r6eRRziEHLnGJiG_QFrWeZTDG_1QxlhLw6ZyzwlwSHhdlZtNVcmuQOAAdq_jv619-y3p9eJRz0QYIlPcccWs0EwlGLPVe032pjPBjzjWmsd83aK9wFJ-UPtZ4z-puTGYoRuOvBMej-1NAooN6IS89lGbkTIX6s9GNISoLOHgJwn4nbUfnJZ84fexyUz30yswU3ohlLtn-ntiJU7kAFZLe',
+    image: '/images/matcha-latte-yen-mach.jpg',
     gallery: [
-      'https://lh3.googleusercontent.com/aida/ALJJyrBK-MoTVwvkx4d728JW-y6r6eRRziEHLnGJiG_QFrWeZTDG_1QxlhLw6ZyzwlwSHhdlZtNVcmuQOAAdq_jv619-y3p9eJRz0QYIlPcccWs0EwlGLPVe032pjPBjzjWmsd83aK9wFJ-UPtZ4z-puTGYoRuOvBMej-1NAooN6IS89lGbkTIX6s9GNISoLOHgJwn4nbUfnJZ84fexyUz30yswU3ohlLtn-ntiJU7kAFZLe',
+      '/images/matcha-latte-yen-mach.jpg',
       'https://lh3.googleusercontent.com/aida-public/AB6AXuBff70nQCCTE_lhC65sKBuuc6z7zxZLRWKCzNoRHHbXFdNexZ_amRYZlKY_-6MIpbQzNBiHwm7VBzlWv_NclyCr0__JRpCgoTRwFQwiUcli6ZaL5XizvKGnHDB9L8ygBeESncyoMltApT6SmWJb5hDTaw73Nh5-DBrPq-O4panoAKRJ4m4mUIJV6y353j7J_AhD4NXLIdsGVGbscDepPwy4rYLvJEAb7glnDhEgEAg',
       'https://lh3.googleusercontent.com/aida-public/AB6AXuDHjkROQ--NIv0qWZiXPJofkADVhh4Gf0Fxf-VITHN_mLj1zN3E9uUo1b8HtS61dExmSdnkxP4ulb_Jtom1c_eg8KzRDt2g_mEodZj9oT9N0oXcDLLLZv7WIQ_pJ-db-yP_55ILL4g6ybQu6UpD38wnFbu9SOGkDHhrC7xRxIRmnZWkK1jcM-1jyaRMVJkJKfxrgapvGu5388TDgQtWnX5IbpdK_wOjDCpG1iPVkC4',
     ],
@@ -219,11 +216,9 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 62000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuAZhfCOWZapKnCH8VIeezZ6abE8Lx2ksqWLi8zOSOF4fPfmIsyt1H62MX1IpfHseDAYOS-bh8PX7xyjzOaKEm6n9myB39lkSa6WRsjV_FchCDik3V8jxfmjNKq_6-zt79Bx7VYYxXyUVcLjPQ6GfFhMb8PgTHH0_aDZrarZg_sSa-6SV-3jOmCLrx1W9HdcXOe1awpnycqSHH-LIJU1SxF2p4XCrCDZ6YEitz6Mwr',
+    image: '/images/tra-sen-bach-diep.jpg',
     gallery: [
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuAZhfCOWZapKnCH8VIeezZ6abE8Lx2ksqWLi8zOSOF4fPfmIsyt1H62MX1IpfHseDAYOS-bh8PX7xyjzOaKEm6n9myB39lkSa6WRsjV_FchCDik3V8jxfmjNKq_6-zt79Bx7VYYxXyUVcLjPQ6GfFhMb8PgTHH0_aDZrarZg_sSa-6SV-3jOmCLrx1W9HdcXOe1awpnycqSHH-LIJU1SxF2p4XCrCDZ6YEitz6Mwr',
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBcek_2BmA6BGRXHlpDy448lORBv87658Em0LR-e02rBlsNDFyq-56bnEIUVxPt3YqUq0g-vLBgXQaYnuIP4lnkwchBDny3Sf-rERcEWs83ZHuQSMI8cVuWHhhQXofNKcs9H3gNVqM7Jfvq_bCLQ8Pi5yTg8Qp9eoNj4l_d3LqqhVYrI-nZn8HLNCisekUlloC4F_bzxDbxmiHkrZzEUnBponWWMLPhmSR3_0lIdM',
+      '/images/tra-sen-bach-diep.jpg',
       'https://lh3.googleusercontent.com/aida-public/AB6AXuDnuFu2OGDc5QLt_9d0ozfoSYFmey3xmouqSqSDKY0j-NdPXiL2X-VO4rzGVotpDbMeIU6WyOVwe2sfVIhz3-H4XOinieEfHL5sJLsTUFmQeyyUDPrZpNAY2GgFN8eMFne11p8wtJ3SS7jTSohTmGfyxQtY4mTPT_UA2x2OiRiOwXxnPzOuytOSx1G5BN7RAxDMUF77LgqPIC-pIYZj7JqdcvWAhw21zX4nVE7wJXw',
     ],
     badge: 'Đặc sản',
@@ -822,8 +817,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 58000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuB3dZTWpVB_YIrty3OjsMJZPGuBR-TzOS20YO7porp0nF409_mNWdD9uJA4j5Tt1o4vTaxoCvqvoq8Xe_qHCwnwnUqzmIZU26TNJrDP2HgUIx_vSXCl7i4XoxsWfMMYBGM0AbC91PqD-A2pk8oIVEMewOVc1WgqeOGwnIamR78vpxHf8IFd7Yo4wBe0Ra4OyQQ8RSdPbUQusFqib-EYuwB5Srcu_Z9YeikMN2QVeS4',
+    image: '/images/cacao-nong-moc.jpg',
     badge: 'Món nóng · Ít ngọt',
     badgeVariant: 'warm',
     rating: 4.9,
@@ -868,8 +862,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 60000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuDSKz3TH1ky3hel6iVQHWePhER-IoqSurNcntBeGVy5QQ-dsowmDNaa3-SisjnCGIrJK8Aa0Yl9s_BUmDDb-dhe9GLuN1ihHPD4vWHBC8e-iXy8SqyjyY_xkSuTyE2vxuenSElHdoABhxrNj-TU0tmHD5KWrRLIclG86grlRAvabqoEOaXs8_sow1npxLD4CXn3vD1dQP-TjAr2fuPC9_wentyCWLx3M6o_sj45Zi0',
+    image: '/images/cacao-sua-yen-mach-da.jpg',
     badge: 'Thuần chay · Ít ngọt',
     badgeVariant: 'secondary',
     rating: 4.8,
@@ -911,8 +904,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 58000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuCaFDPsmxvRco1Ek0iCLL9vTgGUmQ4e5j4NLj5jnDbn1ESySLwQn9wPkM-xGtyUC-iGo_1s8x-bwP5-PZ2IHhhWk5BC1NyhlI-7iKPtenzq_5FZRWiS3qMkzQiCJCR-Gw4iaVRpfd7nvpGCVlPJvrN6l6UxLeTM08sYxT1T1ZctND2Urlabl-cpDJixR4YF2Gv9n9lz24A2NjS4KYZTZ0bag5b2G3pWtj2ZKIk2uPY',
+    image: '/images/ca-phe-cold-brew-cam-thao.jpg',
     badge: 'Best Seller · Ít ngọt',
     badgeVariant: 'primary',
     rating: 4.9,
@@ -955,8 +947,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 56000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuB58n_BkQoe2ssc8KwSJW4Ls6Flkurx2gpDlxZGVxHrh7m5UaB-dlm55R-Z6e_9XKrF_k6mcLWoSemE8K90K4VGub8RG36DcWxAUkQK5O3bUBduUP2wZZxHVs2gVWDrMugucDebUQeaN8AhCsxkldCKfSVXW0WIEf2f9PpnCNn6W96Gx-AAAPZn29K0jszfIhugBNzoXsQuXXv-KyEAuRi_mbB3WZ0rRl_-YMFVbM8',
+    image: '/images/ca-phe-sua-yen-mach-nong.jpg',
     badge: 'Món nóng · Thuần chay',
     badgeVariant: 'warm',
     rating: 4.8,
@@ -993,8 +984,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 59000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuCAX22C62g78NDcG3EuzdQMc7JPvDaoFRklTroFqWblRyusWouofCLnGjDlLzBvd4uZoSRm5yJ9yqcyHJcZAoolPjchmY43OQ7MEsdhnT7pDT1rX5OPGt-YYC31aC9gdkhCEZ3PWWw9JuiyDON1uSKCBBlwgEWsELZkFcfj-gSirk7Ce9VAzw3E3VKtaitoZaXcDHst82-KAhCeQGcxPQzd4qBrmrz0hVNgbciu0Vg',
+    image: '/images/ca-phe-kem-muoi-himalaya.jpg',
     badge: 'Best Seller',
     badgeVariant: 'primary',
     rating: 4.9,
@@ -1033,8 +1023,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'drinks',
     categoryLabel: 'Trà & Đồ uống',
     basePrice: 32000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuCAX22C62g78NDcG3EuzdQMc7JPvDaoFRklTroFqWblRyusWouofCLnGjDlLzBvd4uZoSRm5yJ9yqcyHJcZAoolPjchmY43OQ7MEsdhnT7pDT1rX5OPGt-YYC31aC9gdkhCEZ3PWWw9JuiyDON1uSKCBBlwgEWsELZkFcfj-gSirk7Ce9VAzw3E3VKtaitoZaXcDHst82-KAhCeQGcxPQzd4qBrmrz0hVNgbciu0Vg',
+    image: '/images/ca-phe-pho-mai.jpg',
     badge: 'Bán chạy nhất',
     badgeVariant: 'primary',
     rating: 4.9,
@@ -1401,8 +1390,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'tea-gifts',
     categoryLabel: 'Trà khô & Quà tặng',
     basePrice: 260000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBcek_2BmA6BGRXHlpDy448lORBv87658Em0LR-e02rBlsNDFyq-56bnEIUVxPt3YqUq0g-vLBgXQaYnuIP4lnkwchBDny3Sf-rERcEWs83ZHuQSMI8cVuWHhhQXofNKcs9H3gNVqM7Jfvq_bCLQ8Pi5yTg8Qp9eoNj4l_d3LqqhVYrI-nZn8HLNCisekUlloC4F_bzxDbxmiHkrZzEUnBponWWMLPhmSR3_0lIdMI',
+    image: '/images/hop-bach-tra-mau-don.jpg',
     badge: 'Thu hoạch giới hạn',
     badgeVariant: 'secondary',
     rating: 4.9,
@@ -1446,8 +1434,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'tea-gifts',
     categoryLabel: 'Trà khô & Quà tặng',
     basePrice: 135000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBZFi7SBbAYcLR9XO6Qj66ReEKVfbytKG-pZoM4oTRSPA344e087SVZFU9vMOs57jpQa1MI3ydBSjwbgnKHFgC2CEf4LhhCJWVyGoFqsx1fVMA7V-FaTAd9fOqwL3khTaiagxsKPh_-unTLXIokGYDntEh_9GqHfwChG2iM97akfVnwfX0PLrILIH68OptauKiPngsTtrS1sY0ZBIjInsJrXVe1SugTKB8CBwfTkDw',
+    image: '/images/hu-dao-ngam-thao-moc.jpg',
     rating: 4.8,
     reviewCount: 47,
     tags: ['Tự pha tại nhà', 'Ít ngọt', 'Quà biếu'],
@@ -1528,8 +1515,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'accessories',
     categoryLabel: 'Phụ kiện',
     basePrice: 200000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuD-vfFW2qFJq8ux3X-6t7D5IKWrPDXcYI4HpDrMWdmy3MXocKfVolMs5m84lD7Mb2lTM5_JiOPph-1_PHWjD628mX-aEX2WY8hdMAyIOh68Q5qQ9Q4FCPKmCHGBLssd2f-YFHf_dhVH88nhJa2KKLXUZ404ocHrJ--3tR9vJF4HwJ2PnjWv_gd93XsscSIb8tyodqS_r5xRLoT_Gc9rHDgFHhxIWmQVRvMBxvbjbFI',
+    image: '/images/voucher-e-gift-200k.jpg',
     rating: 5.0,
     reviewCount: 15,
     tags: ['Quà tặng', 'Quà biếu'],
@@ -1547,8 +1533,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'accessories',
     categoryLabel: 'Phụ kiện',
     basePrice: 195000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBff70nQCCTE_lhC65sKBuuc6z7zxZLRWKCzNoRHHbXFdNexZ_amRYZlKY_-6MIpbQzNBiHwm7VBzlWv_NclyCr0__JRpCgoTRwFQwiUcli6ZaL5XizvKGnHDB9L8ygBeESncyoMltApT6SmWJb5hDTaw73Nh5-DBrPq-O4panoAKRJ4m4mUIJV6y353j7J_AhD4NXLIdsGVGbscDepPwy4rYLvJEAb7glnDhEgEAg',
+    image: '/images/choi-danh-matcha-chasen.jpg',
     badge: 'Dụng cụ Matcha',
     badgeVariant: 'secondary',
     rating: 4.9,
@@ -1587,8 +1572,7 @@ const RAW_PRODUCTS: Product[] = [
     category: 'accessories',
     categoryLabel: 'Phụ kiện',
     basePrice: 65000,
-    image:
-      'https://lh3.googleusercontent.com/aida-public/AB6AXuBkwRhp2q5xXpynWDh1Y7q2LSys9kCeEEtmButrrHg6fFHR0Fw4kMuBn7mkTo479v2M3B3qmKKV7i_q6QQvLqbFeSnnMX0EkiEyl0qa7Yuqjs0KuOmaBSOtz30sjz3LjL6985CHi8B0X-0b1zfJKk8AO7R-RX6cCBuB7GtdTUJEroG_uGjzlHz254BYPNeywY2P62NYeZGqR5l_uK4WFQAjzgNI5xgfGB8MkG-vDmY',
+    image: '/images/ong-hut-inox-eco.jpg',
     badge: 'Sống xanh',
     badgeVariant: 'secondary',
     rating: 4.8,

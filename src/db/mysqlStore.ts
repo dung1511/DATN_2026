@@ -1,7 +1,10 @@
 import crypto from 'node:crypto';
 import mysql, { Pool, RowDataPacket } from 'mysql2/promise';
 import {
+  ABAlgorithmType,
+  ABTestingConfig,
   AlgorithmSettings,
+  ExperimentGroup,
   InteractionAction,
   InteractionEvent,
   InteractionSource,
@@ -42,6 +45,7 @@ export interface MysqlLoadedState {
   orders?: Order[];
   interactions?: InteractionEvent[];
   settings?: AlgorithmSettings;
+  abTestingConfig?: ABTestingConfig;
   staffMembers?: StaffMember[];
   promotions?: PromotionRecord[];
 }
@@ -226,9 +230,22 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS \`ab_testing_config\` (
+      \`id\` INT PRIMARY KEY DEFAULT 1,
+      \`is_active\` BOOLEAN DEFAULT FALSE,
+      \`group_a_algorithm\` VARCHAR(40) DEFAULT 'hybrid',
+      \`group_b_algorithm\` VARCHAR(40) DEFAULT 'bestseller_only',
+      \`split_ratio\` INT DEFAULT 50,
+      \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
   // Bổ sung cột mở rộng an toàn nếu user đã chạy script DDL gốc trong phpMyAdmin
   await ensureColumn(dbPool, 'users', 'role', "`role` ENUM('customer', 'staff', 'admin') DEFAULT 'customer' AFTER `points`");
+  await ensureColumn(dbPool, 'users', 'experiment_group', "`experiment_group` ENUM('A', 'B', 'control') DEFAULT 'control' AFTER `role`");
   await ensureColumn(dbPool, 'users', 'taste_preferences', '`taste_preferences` JSON DEFAULT NULL AFTER `taste_tags`');
+  await ensureColumn(dbPool, 'interactions', 'experiment_variant', "`experiment_variant` VARCHAR(20) DEFAULT 'control' AFTER `is_recommended`");
   await ensureColumn(dbPool, 'products', 'stock_quantity', '`stock_quantity` INT DEFAULT 0 AFTER `is_out_of_stock`');
   await ensureColumn(dbPool, 'products', 'stock_unit', "`stock_unit` VARCHAR(20) DEFAULT 'ly' AFTER `stock_quantity`");
   await ensureColumn(dbPool, 'orders', 'staff_id', '`staff_id` VARCHAR(50) DEFAULT NULL AFTER `status`');
@@ -362,6 +379,17 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
           p.creaminessLevel ?? (p.milkType && p.milkType !== 'none' ? 4 : 1),
           JSON.stringify(p.flavorTags || [attr.flavorProfile]),
         ]
+      );
+    }
+  } else {
+    for (const p of DEFAULT_PRODUCTS) {
+      if (!p.image.startsWith('/images/')) continue;
+      await dbPool.execute(
+        `UPDATE \`products\`
+         SET \`image\` = ?
+         WHERE \`id\` = ?
+           AND (\`image\` IS NULL OR \`image\` = '' OR \`image\` LIKE 'https://lh3.googleusercontent.com/%')`,
+        [p.image.slice(0, 500), p.id]
       );
     }
   }
@@ -648,6 +676,11 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       points: Number(row.points ?? 0),
       status: base?.status || 'active',
       role: (row.role ? String(row.role) : base?.role || 'customer') as 'customer' | 'staff' | 'admin',
+      experimentGroup: (
+        row.experiment_group === 'A' || row.experiment_group === 'B'
+          ? row.experiment_group
+          : base?.experimentGroup || 'control'
+      ) as ExperimentGroup,
       joinedDate:
         base?.joinedDate ||
         (row.created_at ? new Date(row.created_at).toLocaleDateString('vi-VN') : 'Hôm nay'),
@@ -734,6 +767,7 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     action: String(row.action) as InteractionAction,
     source: String(row.source || 'home_recommend') as InteractionSource,
     is_recommended: Boolean(row.is_recommended),
+    experiment_variant: row.experiment_variant ? String(row.experiment_variant) : 'control',
     timestamp: row.created_at
       ? new Date(row.created_at).toISOString()
       : new Date().toISOString(),
@@ -761,6 +795,22 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
         memberFavorites: Boolean(mods.memberFavorites ?? true),
         perfectCombo: Boolean(mods.perfectCombo ?? true),
       },
+    };
+  }
+
+  // 5b. A/B Testing Config
+  const [abRows] = await pool.query<RowDataPacket[]>(
+    'SELECT * FROM `ab_testing_config` WHERE `id` = 1'
+  );
+  let abTestingConfig: ABTestingConfig | undefined;
+  if (abRows[0]) {
+    const r = abRows[0];
+    abTestingConfig = {
+      isActive: Boolean(r.is_active),
+      groupAAlgorithm: (String(r.group_a_algorithm || 'hybrid') as ABAlgorithmType),
+      groupBAlgorithm: (String(r.group_b_algorithm || 'bestseller_only') as ABAlgorithmType),
+      splitRatio: Math.min(90, Math.max(10, Number(r.split_ratio ?? 50))),
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : undefined,
     };
   }
 
@@ -804,6 +854,7 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     orders: orders.length > 0 ? orders : seed.orders,
     interactions: interactions.length > 0 ? interactions : seed.interactions,
     settings,
+    abTestingConfig,
     staffMembers: staffMembers.length > 0 ? staffMembers : seed.staffMembers,
     promotions: promotions.length > 0 ? promotions : seed.promotions,
   };
@@ -814,14 +865,15 @@ export async function insertInteractionMysql(ev: InteractionEvent): Promise<void
   try {
     await pool.execute(
       `INSERT INTO \`interactions\`
-       (\`user_id\`, \`product_id\`, \`action\`, \`source\`, \`is_recommended\`, \`created_at\`)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+       (\`user_id\`, \`product_id\`, \`action\`, \`source\`, \`is_recommended\`, \`experiment_variant\`, \`created_at\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [
         ev.user_id,
         ev.product_id,
         ev.action,
         ev.source,
         Boolean(ev.is_recommended),
+        ev.experiment_variant || 'control',
         new Date(ev.timestamp),
       ]
     );
@@ -838,14 +890,15 @@ export async function insertInteractionsBatchMysql(events: InteractionEvent[]): 
     for (const ev of events) {
       await conn.execute(
         `INSERT INTO \`interactions\`
-         (\`user_id\`, \`product_id\`, \`action\`, \`source\`, \`is_recommended\`, \`created_at\`)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+         (\`user_id\`, \`product_id\`, \`action\`, \`source\`, \`is_recommended\`, \`experiment_variant\`, \`created_at\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
         [
           ev.user_id,
           ev.product_id,
           ev.action,
           ev.source,
           Boolean(ev.is_recommended),
+          ev.experiment_variant || 'control',
           new Date(ev.timestamp),
         ]
       );
@@ -1462,5 +1515,128 @@ export async function queryTrending24hMysql(
     return [];
   }
 }
+
+export async function saveABTestingConfigMysql(config: ABTestingConfig): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      `INSERT INTO \`ab_testing_config\`
+       (\`id\`, \`is_active\`, \`group_a_algorithm\`, \`group_b_algorithm\`, \`split_ratio\`)
+       VALUES (1, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+       \`is_active\` = VALUES(\`is_active\`),
+       \`group_a_algorithm\` = VALUES(\`group_a_algorithm\`),
+       \`group_b_algorithm\` = VALUES(\`group_b_algorithm\`),
+       \`split_ratio\` = VALUES(\`split_ratio\`)`,
+      [
+        Boolean(config.isActive),
+        config.groupAAlgorithm,
+        config.groupBAlgorithm,
+        Math.min(90, Math.max(10, Math.round(config.splitRatio))),
+      ]
+    );
+  } catch (err) {
+    console.warn('[MySQL] saveABTestingConfigMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function updateUsersExperimentGroupMysql(
+  assignments: Array<{ userId: string; group: ExperimentGroup }>
+): Promise<void> {
+  if (!pool || !isMysqlConnected || assignments.length === 0) return;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const item of assignments) {
+      await conn.execute(
+        'UPDATE `users` SET `experiment_group` = ? WHERE `id` = ?',
+        [item.group, item.userId]
+      );
+    }
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    console.warn(
+      '[MySQL] updateUsersExperimentGroupMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+  } finally {
+    conn.release();
+  }
+}
+
+export async function queryABTestingStatsMysql(period: '7d' | '30d' | 'all'): Promise<{
+  connected: boolean;
+  variants: Record<'A' | 'B', { impressions: number; clicks: number; conversions: number; revenue: number }>;
+}> {
+  const empty = {
+    connected: false,
+    variants: {
+      A: { impressions: 0, clicks: 0, conversions: 0, revenue: 0 },
+      B: { impressions: 0, clicks: 0, conversions: 0, revenue: 0 },
+    },
+  };
+  if (!pool || !isMysqlConnected) return empty;
+  try {
+    const days = period === '7d' ? 7 : period === '30d' ? 30 : null;
+    const intSql = days
+      ? `SELECT \`experiment_variant\` AS variant, \`action\`, COUNT(*) AS cnt
+         FROM \`interactions\`
+         WHERE \`experiment_variant\` IN ('A', 'B')
+           AND \`created_at\` >= NOW() - INTERVAL ? DAY
+         GROUP BY \`experiment_variant\`, \`action\``
+      : `SELECT \`experiment_variant\` AS variant, \`action\`, COUNT(*) AS cnt
+         FROM \`interactions\`
+         WHERE \`experiment_variant\` IN ('A', 'B')
+         GROUP BY \`experiment_variant\`, \`action\``;
+    const [intRows] = days
+      ? await pool.query<RowDataPacket[]>(intSql, [days])
+      : await pool.query<RowDataPacket[]>(intSql);
+
+    for (const row of intRows) {
+      const v = String(row.variant);
+      if (v !== 'A' && v !== 'B') continue;
+      const act = String(row.action);
+      const cnt = Number(row.cnt || 0);
+      if (act === 'view') empty.variants[v].impressions += cnt;
+      else if (act === 'click') empty.variants[v].clicks += cnt;
+      else if (act === 'purchase') empty.variants[v].conversions += cnt;
+    }
+
+    const revSql = days
+      ? `SELECT u.\`experiment_group\` AS variant, COALESCE(SUM(o.\`total_amount\`), 0) AS rev
+         FROM \`orders\` o
+         INNER JOIN \`users\` u ON o.\`user_id\` = u.\`id\`
+         WHERE o.\`status\` != 'cancelled'
+           AND u.\`experiment_group\` IN ('A', 'B')
+           AND o.\`created_at\` >= NOW() - INTERVAL ? DAY
+         GROUP BY u.\`experiment_group\``
+      : `SELECT u.\`experiment_group\` AS variant, COALESCE(SUM(o.\`total_amount\`), 0) AS rev
+         FROM \`orders\` o
+         INNER JOIN \`users\` u ON o.\`user_id\` = u.\`id\`
+         WHERE o.\`status\` != 'cancelled'
+           AND u.\`experiment_group\` IN ('A', 'B')
+         GROUP BY u.\`experiment_group\``;
+    const [revRows] = days
+      ? await pool.query<RowDataPacket[]>(revSql, [days])
+      : await pool.query<RowDataPacket[]>(revSql);
+
+    for (const row of revRows) {
+      const v = String(row.variant);
+      if (v !== 'A' && v !== 'B') continue;
+      empty.variants[v].revenue += Number(row.rev || 0);
+    }
+
+    empty.connected = true;
+    return empty;
+  } catch (err) {
+    console.warn(
+      '[MySQL] queryABTestingStatsMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return empty;
+  }
+}
+
 
 

@@ -6,7 +6,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
+  ABAlgorithmType,
+  ABDailyTrendPoint,
+  ABGroupMetrics,
+  ABTestingConfig,
+  ABTestingStatsResponse,
   AlgorithmSettings,
+  ExperimentGroup,
   ForYouRecommendationItem,
   InteractionAction,
   InteractionEvent,
@@ -38,6 +44,7 @@ import {
   AnalyticsWindowPeriod,
   buildInitialInteractions,
   buildXaiReasonsForResult,
+  computeBestsellerScoreMap,
   computeRecommendationAnalytics,
   DEFAULT_ALGORITHM_SETTINGS,
   getColdStartFallbackRecommendations,
@@ -47,6 +54,7 @@ import {
   inferTasteProfileFromLikes,
   matchesTimeContextProduct,
   mergeAndDeduplicateInteractions,
+  RankedProductResult,
   rankProductsForUser,
   UserSegmentAnalyticsFilter,
 } from './src/utils/recommendationEngine';
@@ -61,14 +69,17 @@ import {
   insertInteractionsBatchMysql,
   insertOrderMysql,
   mergeGuestInteractionsMysql,
+  queryABTestingStatsMysql,
   queryCrossSellProductsMysql,
   queryRecentlyViewedMysql,
   querySwipeInteractedIdsMysql,
   queryTrending24hMysql,
+  saveABTestingConfigMysql,
   saveAlgorithmSettingsMysql,
   syncCatalogToMysql,
   updateOrderStatusMysql,
   updateProductStockMysql,
+  updateUsersExperimentGroupMysql,
   upsertProductMysql,
   upsertPromotionMysql,
   upsertStaffMysql,
@@ -120,8 +131,16 @@ interface StaffRecordInternal extends StaffMember {
   passwordHash?: string;
 }
 
+const DEFAULT_AB_TESTING_CONFIG: ABTestingConfig = {
+  isActive: false,
+  groupAAlgorithm: 'hybrid',
+  groupBAlgorithm: 'bestseller_only',
+  splitRatio: 50,
+};
+
 interface RecommendationStore {
   settings: AlgorithmSettings;
+  abTestingConfig: ABTestingConfig;
   interactions: InteractionEvent[];
   products: Product[];
   orders: Order[];
@@ -289,6 +308,7 @@ function loadOrInitStore(): RecommendationStore {
   const normalizedProducts = PRODUCTS.map(normalizeProductStock);
   const fallback: RecommendationStore = {
     settings: DEFAULT_ALGORITHM_SETTINGS,
+    abTestingConfig: DEFAULT_AB_TESTING_CONFIG,
     interactions: buildInitialInteractions(normalizedProducts, seededOrders),
     products: normalizedProducts,
     orders: seededOrders,
@@ -301,20 +321,69 @@ function loadOrInitStore(): RecommendationStore {
     if (fs.existsSync(DB_FILE_PATH)) {
       const raw = fs.readFileSync(DB_FILE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as Partial<RecommendationStore>;
+      const defaultProdMap = new Map<string, Product>(
+        normalizedProducts.map((p) => [p.id, p])
+      );
+
+      const loadedProducts: Product[] =
+        Array.isArray(parsed.products) && parsed.products.length > 0
+          ? parsed.products.map((prod) => {
+              const normalized = normalizeProductStock(prod);
+              const def = defaultProdMap.get(normalized.id);
+              if (!def) return normalized;
+
+              const shouldUpdateImage =
+                def.image.startsWith('/images/') &&
+                (!normalized.image ||
+                  normalized.image.includes('lh3.googleusercontent.com'));
+
+              const shouldUpdateGallery =
+                Array.isArray(def.gallery) &&
+                (!Array.isArray(normalized.gallery) ||
+                  normalized.gallery.some((g) =>
+                    g.includes('lh3.googleusercontent.com')
+                  ));
+
+              return {
+                ...normalized,
+                image: shouldUpdateImage ? def.image : normalized.image,
+                gallery: shouldUpdateGallery ? def.gallery : normalized.gallery,
+              };
+            })
+          : fallback.products;
+
+      const prodImageLookup = new Map<string, string>(
+        loadedProducts.map((p) => [p.id, p.image])
+      );
+
+      const loadedOrders: Order[] =
+        Array.isArray(parsed.orders) && parsed.orders.length > 0
+          ? parsed.orders.map((ord) => ({
+              ...ord,
+              items: Array.isArray(ord.items)
+                ? ord.items.map((it) => {
+                    const latestImg = prodImageLookup.get(it.productId);
+                    if (
+                      latestImg &&
+                      (!it.image || it.image.includes('lh3.googleusercontent.com'))
+                    ) {
+                      return { ...it, image: latestImg };
+                    }
+                    return it;
+                  })
+                : [],
+            }))
+          : fallback.orders;
+
       return {
         settings: parsed.settings || fallback.settings,
+        abTestingConfig: parsed.abTestingConfig || fallback.abTestingConfig,
         interactions:
           Array.isArray(parsed.interactions) && parsed.interactions.length > 0
             ? parsed.interactions
             : fallback.interactions,
-        products:
-          Array.isArray(parsed.products) && parsed.products.length > 0
-            ? parsed.products.map(normalizeProductStock)
-            : fallback.products,
-        orders:
-          Array.isArray(parsed.orders) && parsed.orders.length > 0
-            ? parsed.orders
-            : fallback.orders,
+        products: loadedProducts,
+        orders: loadedOrders,
         users:
           Array.isArray(parsed.users) && parsed.users.length > 0
             ? parsed.users
@@ -459,6 +528,7 @@ async function startServer() {
     if (mysqlState.orders) store.orders = mysqlState.orders;
     if (mysqlState.interactions) store.interactions = mysqlState.interactions;
     if (mysqlState.settings) store.settings = mysqlState.settings;
+    if (mysqlState.abTestingConfig) store.abTestingConfig = mysqlState.abTestingConfig;
     if (mysqlState.staffMembers && mysqlState.staffMembers.length > 0) {
       store.staffMembers = mysqlState.staffMembers;
     }
@@ -467,6 +537,170 @@ async function startServer() {
     }
     persistStore(store);
   }
+
+  const VALID_AB_ALGORITHMS = new Set<ABAlgorithmType>([
+    'hybrid',
+    'bestseller_only',
+    'content_only',
+    'collab_only',
+  ]);
+  const sessionExperimentMap = new Map<string, ExperimentGroup>();
+  const abImpressionThrottle = new Map<string, number>();
+
+  const resolveExperimentVariant = (
+    actorId: string,
+    isMember: boolean
+  ): ExperimentGroup => {
+    if (!store.abTestingConfig.isActive) return 'control';
+    if (!actorId) return 'control';
+
+    if (isMember) {
+      const userIdx = store.users.findIndex((u) => u.id === actorId);
+      if (userIdx >= 0) {
+        const existing = store.users[userIdx].experimentGroup;
+        if (existing === 'A' || existing === 'B') return existing;
+        const assigned: ExperimentGroup =
+          Math.random() * 100 < store.abTestingConfig.splitRatio ? 'A' : 'B';
+        store.users[userIdx] = { ...store.users[userIdx], experimentGroup: assigned };
+        persistStore(store);
+        void updateUsersExperimentGroupMysql([{ userId: actorId, group: assigned }]);
+        return assigned;
+      }
+    }
+
+    const cachedSess = sessionExperimentMap.get(actorId);
+    if (cachedSess === 'A' || cachedSess === 'B') return cachedSess;
+    const assignedSess: ExperimentGroup =
+      Math.random() * 100 < store.abTestingConfig.splitRatio ? 'A' : 'B';
+    sessionExperimentMap.set(actorId, assignedSess);
+    return assignedSess;
+  };
+
+  const getAlgorithmForVariant = (variant: ExperimentGroup): ABAlgorithmType => {
+    if (variant === 'A') return store.abTestingConfig.groupAAlgorithm;
+    if (variant === 'B') return store.abTestingConfig.groupBAlgorithm;
+    return 'hybrid';
+  };
+
+  const getEffectiveSettingsForABAlgorithm = (
+    algo: ABAlgorithmType
+  ): AlgorithmSettings => {
+    if (algo === 'bestseller_only') {
+      return {
+        ...store.settings,
+        contentWeight: 0,
+        collabWeight: 0,
+        bestsellerWeight: 100,
+      };
+    }
+    if (algo === 'content_only') {
+      return {
+        ...store.settings,
+        contentWeight: 100,
+        collabWeight: 0,
+        bestsellerWeight: 0,
+      };
+    }
+    if (algo === 'collab_only') {
+      return {
+        ...store.settings,
+        contentWeight: 0,
+        collabWeight: 100,
+        bestsellerWeight: 0,
+      };
+    }
+    return store.settings;
+  };
+
+  const rankProductsWithABAlgorithm = (
+    algo: ABAlgorithmType,
+    activeProducts: Product[],
+    targetUser: UserProfile,
+    userOrders: Order[],
+    options?: {
+      excludeProductIdsForDiversity?: Set<string>;
+      timePeriod?: TimeContextPeriod;
+    }
+  ): RankedProductResult[] => {
+    if (algo === 'bestseller_only') {
+      const bestMap = computeBestsellerScoreMap(
+        activeProducts,
+        store.orders,
+        store.interactions
+      );
+      return [...activeProducts]
+        .map((product) => {
+          const bestsellerScore = bestMap.get(product.id) || 0;
+          const timeContextMatch = options?.timePeriod
+            ? matchesTimeContextProduct(product, options.timePeriod)
+            : false;
+          const matchPercent = Math.min(
+            98,
+            Math.max(52, Math.round(52 + bestsellerScore * 42))
+          );
+          return {
+            product,
+            cosineScore: 0,
+            collabScore: 0,
+            bestsellerScore,
+            hybridScore: bestsellerScore,
+            matchPercent,
+            purchaseCountByUser: 0,
+            dynamicTag: product.isBestSeller ? ('Món quen' as const) : null,
+            reasonLine: 'Món bán chạy được khách hàng lựa chọn nhiều nhất',
+            timeContextMatch,
+          };
+        })
+        .sort(
+          (a, b) =>
+            b.bestsellerScore - a.bestsellerScore ||
+            Number(Boolean(b.product.isBestSeller)) -
+              Number(Boolean(a.product.isBestSeller)) ||
+            b.product.reviewCount - a.product.reviewCount
+        );
+    }
+
+    return rankProductsForUser(
+      activeProducts,
+      targetUser,
+      userOrders,
+      store.orders,
+      getEffectiveSettingsForABAlgorithm(algo),
+      store.interactions,
+      options
+    );
+  };
+
+  const recordABImpression = (
+    actorId: string,
+    productId: string | undefined,
+    source: InteractionSource,
+    variant: ExperimentGroup
+  ) => {
+    if (!store.abTestingConfig.isActive) return;
+    if (variant !== 'A' && variant !== 'B') return;
+    if (!actorId || !productId) return;
+
+    const throttleKey = `${actorId}|${source}|${variant}`;
+    const now = Date.now();
+    const lastTs = abImpressionThrottle.get(throttleKey) || 0;
+    if (now - lastTs < 8000) return;
+    abImpressionThrottle.set(throttleKey, now);
+
+    const ev: InteractionEvent = {
+      id: `int-ab-${now}-${Math.floor(Math.random() * 1000)}`,
+      user_id: actorId,
+      product_id: productId,
+      action: 'view',
+      source,
+      is_recommended: true,
+      experiment_variant: variant,
+      timestamp: new Date(now).toISOString(),
+    };
+    store.interactions = [ev, ...store.interactions].slice(0, 3000);
+    persistStore(store);
+    void insertInteractionMysql(ev);
+  };
 
   app.use(express.json({ limit: '5mb' }));
 
@@ -487,6 +721,12 @@ async function startServer() {
       const source = (body.source as InteractionSource) || 'menu';
       const user_id = String(body.user_id || body.sessionId || '').trim();
       const is_recommended = Boolean(body.is_recommended);
+      const rawVariant = String(body.experiment_variant || '').trim();
+      const isMember = !user_id.startsWith('dau_sess_');
+      const experiment_variant: ExperimentGroup =
+        rawVariant === 'A' || rawVariant === 'B' || rawVariant === 'control'
+          ? rawVariant
+          : resolveExperimentVariant(user_id, isMember);
 
       if (!product_id || !VALID_ACTIONS.has(action) || !user_id) {
         res.status(400).json({
@@ -502,6 +742,7 @@ async function startServer() {
         action,
         source: VALID_SOURCES.has(source) ? source : 'menu',
         is_recommended,
+        experiment_variant,
         timestamp: new Date().toISOString(),
       };
 
@@ -593,6 +834,12 @@ async function startServer() {
         typeof item.timestamp === 'string' && !Number.isNaN(Date.parse(item.timestamp))
           ? item.timestamp
           : new Date().toISOString();
+      const rawVar = String(item.experiment_variant || '').trim();
+      const isMember = !user_id.startsWith('dau_sess_');
+      const experiment_variant: ExperimentGroup =
+        rawVar === 'A' || rawVar === 'B' || rawVar === 'control'
+          ? rawVar
+          : resolveExperimentVariant(user_id, isMember);
 
       validEvents.push({
         id: `int-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -601,6 +848,7 @@ async function startServer() {
         action,
         source: VALID_SOURCES.has(source) ? source : 'home_recommend',
         is_recommended: Boolean(item.is_recommended),
+        experiment_variant,
         timestamp: parsedTs,
       });
 
@@ -2241,6 +2489,300 @@ async function startServer() {
     res.json({ ok: true, order: updatedOrder });
   });
 
+  // --- NHÓM 6: ĐO LƯỜNG THUẬT TOÁN A/B TESTING (/api/admin/ab-testing/*) ---
+  const AB_ALGO_LABELS: Record<ABAlgorithmType, string> = {
+    hybrid: 'Hybrid (Content + Collaborative + Bestseller)',
+    bestseller_only: 'Chỉ Bestseller',
+    content_only: 'Chỉ Content-based',
+    collab_only: 'Chỉ Collaborative Filtering',
+  };
+
+  app.get('/api/admin/ab-testing/config', requireAdminAuth, (_req, res) => {
+    const counts = { A: 0, B: 0, control: 0 };
+    for (const u of store.users) {
+      if (u.experimentGroup === 'A') counts.A += 1;
+      else if (u.experimentGroup === 'B') counts.B += 1;
+      else counts.control += 1;
+    }
+    res.json({
+      config: store.abTestingConfig,
+      assignmentCounts: counts,
+    });
+  });
+
+  app.post('/api/admin/ab-testing/config', requireAdminAuth, (req, res) => {
+    try {
+      const body = req.body || {};
+      const nextIsActive =
+        typeof body.isActive === 'boolean'
+          ? body.isActive
+          : store.abTestingConfig.isActive;
+      const nextGroupA = VALID_AB_ALGORITHMS.has(body.groupAAlgorithm)
+        ? (body.groupAAlgorithm as ABAlgorithmType)
+        : store.abTestingConfig.groupAAlgorithm;
+      const nextGroupB = VALID_AB_ALGORITHMS.has(body.groupBAlgorithm)
+        ? (body.groupBAlgorithm as ABAlgorithmType)
+        : store.abTestingConfig.groupBAlgorithm;
+      const rawSplit = Number(body.splitRatio ?? store.abTestingConfig.splitRatio);
+      const nextSplit = Number.isFinite(rawSplit)
+        ? Math.min(90, Math.max(10, Math.round(rawSplit)))
+        : 50;
+      const reassignAll = Boolean(body.reassignAll);
+
+      const nextConfig: ABTestingConfig = {
+        isActive: nextIsActive,
+        groupAAlgorithm: nextGroupA,
+        groupBAlgorithm: nextGroupB,
+        splitRatio: nextSplit,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const assignments: Array<{ userId: string; group: ExperimentGroup }> = [];
+      if (nextConfig.isActive) {
+        store.users = store.users.map((u) => {
+          const needsAssign =
+            reassignAll || !u.experimentGroup || u.experimentGroup === 'control';
+          if (!needsAssign) return u;
+          const group: ExperimentGroup =
+            Math.random() * 100 < nextConfig.splitRatio ? 'A' : 'B';
+          assignments.push({ userId: u.id, group });
+          return { ...u, experimentGroup: group };
+        });
+
+        if (reassignAll) {
+          sessionExperimentMap.clear();
+        }
+      }
+
+      store.abTestingConfig = nextConfig;
+      persistStore(store);
+      void saveABTestingConfigMysql(nextConfig);
+      if (assignments.length > 0) {
+        void updateUsersExperimentGroupMysql(assignments);
+      }
+      invalidateRecommendationCache();
+      auditAdminAction(req, 'UPDATE_AB_TESTING_CONFIG', nextConfig.isActive ? 'ACTIVE' : 'PAUSED');
+
+      const counts = { A: 0, B: 0, control: 0 };
+      for (const u of store.users) {
+        if (u.experimentGroup === 'A') counts.A += 1;
+        else if (u.experimentGroup === 'B') counts.B += 1;
+        else counts.control += 1;
+      }
+
+      res.json({
+        ok: true,
+        config: nextConfig,
+        assignedUsersCount: assignments.length,
+        assignmentCounts: counts,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi máy chủ khi lưu cấu hình A/B Testing.',
+      });
+    }
+  });
+
+  app.get('/api/admin/ab-testing/stats', requireAdminAuth, async (req, res) => {
+    try {
+      const rawPeriod = String(req.query.period || '7d').trim();
+      const period: '7d' | '30d' | 'all' =
+        rawPeriod === '30d' || rawPeriod === 'all' ? rawPeriod : '7d';
+
+      const nowMs = Date.now();
+      const daysWindow = period === '7d' ? 7 : period === '30d' ? 30 : null;
+      const cutoffMs = daysWindow ? nowMs - daysWindow * 24 * 3600 * 1000 : 0;
+
+      const userGroupLookup = new Map<string, ExperimentGroup>();
+      let usersA = 0;
+      let usersB = 0;
+      for (const u of store.users) {
+        const g = u.experimentGroup || 'control';
+        userGroupLookup.set(u.id, g);
+        if (g === 'A') usersA += 1;
+        else if (g === 'B') usersB += 1;
+      }
+      sessionExperimentMap.forEach((g, sessId) => {
+        if (!userGroupLookup.has(sessId)) {
+          userGroupLookup.set(sessId, g);
+          if (g === 'A') usersA += 1;
+          else if (g === 'B') usersB += 1;
+        }
+      });
+
+      const memStats: Record<
+        'A' | 'B',
+        { impressions: number; clicks: number; conversions: number; revenue: number }
+      > = {
+        A: { impressions: 0, clicks: 0, conversions: 0, revenue: 0 },
+        B: { impressions: 0, clicks: 0, conversions: 0, revenue: 0 },
+      };
+
+      const dailyDaysCount = period === '7d' ? 7 : 14;
+      const dailyMap = new Map<string, ABDailyTrendPoint>();
+      const formatDayKey = (d: Date) =>
+        `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+      for (let i = dailyDaysCount - 1; i >= 0; i--) {
+        const d = new Date(nowMs - i * 24 * 3600 * 1000);
+        const key = formatDayKey(d);
+        dailyMap.set(key, {
+          date: key,
+          revenueA: 0,
+          revenueB: 0,
+          clicksA: 0,
+          clicksB: 0,
+        });
+      }
+
+      for (const ev of store.interactions) {
+        const variant = ev.experiment_variant;
+        if (variant !== 'A' && variant !== 'B') continue;
+        const ts = Date.parse(ev.timestamp);
+        if (daysWindow && !Number.isNaN(ts) && ts < cutoffMs) continue;
+
+        if (ev.action === 'view') {
+          memStats[variant].impressions += 1;
+        } else if (ev.action === 'click') {
+          memStats[variant].clicks += 1;
+          if (!Number.isNaN(ts)) {
+            const dKey = formatDayKey(new Date(ts));
+            const entry = dailyMap.get(dKey);
+            if (entry) {
+              if (variant === 'A') entry.clicksA += 1;
+              else entry.clicksB += 1;
+            }
+          }
+        } else if (ev.action === 'purchase') {
+          memStats[variant].conversions += 1;
+        }
+      }
+
+      for (const ord of store.orders) {
+        if (ord.status === 'cancelled' || !ord.userId) continue;
+        const variant = userGroupLookup.get(ord.userId);
+        if (variant !== 'A' && variant !== 'B') continue;
+        const parsedDt = parseOrderDate(ord.date);
+        const ordMs = parsedDt ? parsedDt.getTime() : NaN;
+        if (daysWindow && !Number.isNaN(ordMs) && ordMs < cutoffMs) continue;
+
+        memStats[variant].revenue += Number(ord.total || 0);
+        const dayKey = parsedDt ? formatDayKey(parsedDt) : formatDayKey(new Date(nowMs));
+        const entry = dailyMap.get(dayKey);
+        if (entry) {
+          if (variant === 'A') entry.revenueA += Number(ord.total || 0);
+          else entry.revenueB += Number(ord.total || 0);
+        }
+      }
+
+      // Kết hợp số liệu truy vấn trực tiếp từ MySQL (nếu đang kết nối)
+      const mysqlStats = await queryABTestingStatsMysql(period);
+      const mergeBucket = (v: 'A' | 'B') => ({
+        impressions: mysqlStats.connected
+          ? Math.max(mysqlStats.variants[v].impressions, memStats[v].impressions)
+          : memStats[v].impressions,
+        clicks: mysqlStats.connected
+          ? Math.max(mysqlStats.variants[v].clicks, memStats[v].clicks)
+          : memStats[v].clicks,
+        conversions: mysqlStats.connected
+          ? Math.max(mysqlStats.variants[v].conversions, memStats[v].conversions)
+          : memStats[v].conversions,
+        revenue: mysqlStats.connected
+          ? Math.max(mysqlStats.variants[v].revenue, memStats[v].revenue)
+          : memStats[v].revenue,
+      });
+
+      const safePct = (num: number, den: number) =>
+        den > 0 ? Math.round((num / den) * 1000) / 10 : 0;
+
+      const rawA = mergeBucket('A');
+      const rawB = mergeBucket('B');
+
+      const groupA: ABGroupMetrics = {
+        ...rawA,
+        ctr: safePct(rawA.clicks, rawA.impressions),
+        conversionRate: safePct(rawA.conversions, rawA.impressions),
+        usersCount: usersA,
+      };
+      const groupB: ABGroupMetrics = {
+        ...rawB,
+        ctr: safePct(rawB.clicks, rawB.impressions),
+        conversionRate: safePct(rawB.conversions, rawB.impressions),
+        usersCount: usersB,
+      };
+
+      const safeLift = (valA: number, valB: number) => {
+        if (valB > 0) return Math.round(((valA - valB) / valB) * 1000) / 10;
+        if (valA > 0) return 100;
+        return 0;
+      };
+
+      const ctrPercentDiff = safeLift(groupA.ctr, groupB.ctr);
+      const conversionPercentDiff = safeLift(
+        groupA.conversionRate,
+        groupB.conversionRate
+      );
+      const revenuePercentDiff = safeLift(groupA.revenue, groupB.revenue);
+
+      const hasEnoughData = groupA.impressions + groupB.impressions > 0;
+
+      let summaryText = 'Hai nhóm đang có hiệu suất ngang bằng nhau';
+      if (!hasEnoughData) {
+        summaryText = 'Chưa có đủ dữ liệu để so sánh. Hãy bật A/B Testing và chờ thêm.';
+      } else if (ctrPercentDiff > 0) {
+        summaryText = `Nhóm A cao hơn ${ctrPercentDiff}% về CTR so với Nhóm B`;
+      } else if (ctrPercentDiff < 0) {
+        summaryText = `Nhóm B cao hơn ${Math.abs(ctrPercentDiff)}% về CTR so với Nhóm A`;
+      }
+
+      let conclusion =
+        'Chưa có đủ dữ liệu để so sánh. Hãy bật A/B Testing và chờ thêm.';
+      if (hasEnoughData) {
+        const algoALabel = AB_ALGO_LABELS[store.abTestingConfig.groupAAlgorithm];
+        const algoBLabel = AB_ALGO_LABELS[store.abTestingConfig.groupBAlgorithm];
+        if (
+          groupA.conversionRate > groupB.conversionRate ||
+          (groupA.conversionRate === groupB.conversionRate &&
+            groupA.ctr > groupB.ctr)
+        ) {
+          conclusion = `Nhóm A (${algoALabel}) đang hoạt động tốt hơn với CTR ${groupA.ctr}% và CR ${groupA.conversionRate}%, nên áp dụng cho toàn bộ người dùng.`;
+        } else if (
+          groupB.conversionRate > groupA.conversionRate ||
+          (groupB.conversionRate === groupA.conversionRate &&
+            groupB.ctr > groupA.ctr)
+        ) {
+          conclusion = `Nhóm B (${algoBLabel}) đang đạt kết quả nhỉnh hơn với CTR ${groupB.ctr}% và CR ${groupB.conversionRate}%, nên tiếp tục theo dõi trước khi mở rộng.`;
+        } else {
+          conclusion =
+            'Hiệu quả CTR và Conversion Rate giữa Nhóm A và Nhóm B đang cân bằng — cần thêm lượt tương tác để đưa ra kết luận.';
+        }
+      }
+
+      const responsePayload: ABTestingStatsResponse = {
+        period,
+        isActive: store.abTestingConfig.isActive,
+        config: store.abTestingConfig,
+        groupA,
+        groupB,
+        deltas: {
+          ctrPercentDiff,
+          conversionPercentDiff,
+          revenuePercentDiff,
+          summaryText,
+        },
+        dailyTrend: Array.from(dailyMap.values()),
+        conclusion,
+        hasEnoughData,
+      };
+
+      res.json(responsePayload);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi máy chủ khi thống kê A/B Testing.',
+      });
+    }
+  });
+
   // 2. GET /api/interactions - Trả danh sách hành vi & thống kê CTR / Conversion (lọc kỳ, module & tệp khách)
   app.get('/api/interactions', (req, res) => {
     const limit = Math.min(500, Math.max(10, Number(req.query.limit) || 100));
@@ -2444,16 +2986,29 @@ async function startServer() {
         userOrders.length === 0 &&
         userSwipeLikesCount < 5;
 
-      const cacheKey = `${actorId}|${isMember}|${timeContext.period}|${targetUser.tasteTags.join(
+      const experimentVariant = resolveExperimentVariant(actorId, isMember);
+      const algorithmUsed = getAlgorithmForVariant(experimentVariant);
+
+      const cacheKey = `${actorId}|${isMember}|${experimentVariant}|${algorithmUsed}|${timeContext.period}|${targetUser.tasteTags.join(
         ','
       )}|${JSON.stringify(targetUser.tastePreferences || {})}|${limit}|${offset}|${isColdStartSkip}`;
 
       const cachedEntry = recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
+        const cachedPayload = cachedEntry.data as {
+          memberTasteRecommendations?: Array<{ product?: Product }>;
+          bestSellers?: Product[];
+        };
+        const firstRecId =
+          cachedPayload.memberTasteRecommendations?.[0]?.product?.id ||
+          cachedPayload.bestSellers?.[0]?.id;
+        recordABImpression(actorId, firstRecId, 'home_recommend', experimentVariant);
         const responseTimeMs = Math.round((performance.now() - reqStart) * 100) / 100;
         res.json({
           ...cachedEntry.data,
           timeContext,
+          experimentVariant,
+          algorithmUsed,
           cached: true,
           responseTimeMs,
         });
@@ -2530,35 +3085,42 @@ async function startServer() {
 
       const purchasedIds = new Set(purchasedMap.keys());
 
-      const ranked = isColdStartSkip
-        ? getColdStartFallbackRecommendations(
-            activeProducts,
-            store.orders,
-            store.interactions,
-            new Date(),
-            Math.max(12, offset + limit)
-          ).sort(
-            (a, b) =>
-              Number(matchesTimeContextProduct(b.product, timeContext.period)) -
-                Number(matchesTimeContextProduct(a.product, timeContext.period)) ||
-              b.hybridScore - a.hybridScore
-          )
-        : rankProductsForUser(
-            activeProducts,
-            targetUser,
-            userOrders,
-            store.orders,
-            store.settings,
-            store.interactions,
-            {
-              excludeProductIdsForDiversity: purchasedIds,
-              timePeriod: timeContext.period,
-            }
-          );
+      const ranked =
+        algorithmUsed === 'bestseller_only'
+          ? rankProductsWithABAlgorithm(
+              'bestseller_only',
+              activeProducts,
+              targetUser,
+              userOrders,
+              { timePeriod: timeContext.period }
+            )
+          : isColdStartSkip
+          ? getColdStartFallbackRecommendations(
+              activeProducts,
+              store.orders,
+              store.interactions,
+              new Date(),
+              Math.max(12, offset + limit)
+            ).sort(
+              (a, b) =>
+                Number(matchesTimeContextProduct(b.product, timeContext.period)) -
+                  Number(matchesTimeContextProduct(a.product, timeContext.period)) ||
+                b.hybridScore - a.hybridScore
+            )
+          : rankProductsWithABAlgorithm(
+              algorithmUsed,
+              activeProducts,
+              targetUser,
+              userOrders,
+              {
+                excludeProductIdsForDiversity: purchasedIds,
+                timePeriod: timeContext.period,
+              }
+            );
 
       const memberTastePool = ranked.filter(
         (r) =>
-          !purchasedIds.has(r.product.id) &&
+          (algorithmUsed === 'bestseller_only' || !purchasedIds.has(r.product.id)) &&
           (r.product.category === 'drinks' || r.product.category === 'pastries')
       );
 
@@ -2592,11 +3154,22 @@ async function startServer() {
         ),
       }));
 
+      const firstRecId =
+        pagedTasteRecommendations[0]?.product?.id || bestSellers[0]?.id;
+      recordABImpression(actorId, firstRecId, 'home_recommend', experimentVariant);
+
       const payload = {
         actorId,
         isMember,
+        experimentVariant,
+        algorithmUsed,
         timeContext,
-        coldStartMode: isColdStartSkip ? 'time_bestseller_fallback' : 'personalized',
+        coldStartMode:
+          algorithmUsed === 'bestseller_only'
+            ? 'ab_bestseller_only'
+            : isColdStartSkip
+            ? 'time_bestseller_fallback'
+            : 'personalized',
         settings: store.settings,
         modules: store.settings.homeModules,
         bestSellers,
@@ -2773,15 +3346,27 @@ async function startServer() {
           : seededCustomer?.tastePreferences ||
             (userId === 'cus-01' ? INITIAL_USER_PROFILE.tastePreferences : undefined);
 
-      const cacheKey = `${actorId}|menu_rec|${timeContext.period}|${type}|${isMember}|${resolvedTags.join(
+      const experimentVariant = resolveExperimentVariant(actorId, isMember);
+      const algorithmUsed = getAlgorithmForVariant(experimentVariant);
+
+      const cacheKey = `${actorId}|menu_rec|${experimentVariant}|${algorithmUsed}|${timeContext.period}|${type}|${isMember}|${resolvedTags.join(
         ','
       )}|${JSON.stringify(resolvedPrefs || {})}`;
       const cachedEntry = recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
+        const cachedPayload = cachedEntry.data as { items?: Array<{ product?: Product }> };
+        recordABImpression(
+          actorId,
+          cachedPayload.items?.[0]?.product?.id,
+          'menu',
+          experimentVariant
+        );
         const responseTimeMs = Math.round((performance.now() - reqStart) * 100) / 100;
         res.json({
           ...cachedEntry.data,
           timeContext,
+          experimentVariant,
+          algorithmUsed,
           cached: true,
           responseTimeMs,
         });
@@ -2795,6 +3380,8 @@ async function startServer() {
           res.json({
             actorId,
             isMember: false,
+            experimentVariant,
+            algorithmUsed,
             mode: 'guest_hidden',
             timeContext,
             items: [],
@@ -2845,9 +3432,18 @@ async function startServer() {
             };
           });
 
+        recordABImpression(
+          actorId,
+          guestBestSellers[0]?.product?.id,
+          'menu',
+          experimentVariant
+        );
+
         const payload = {
           actorId,
           isMember: false,
+          experimentVariant,
+          algorithmUsed,
           mode: 'guest_bestseller',
           timeContext,
           items: guestBestSellers,
@@ -2897,26 +3493,33 @@ async function startServer() {
         userOrders.length === 0 &&
         userSwipeLikesCount < 5;
 
-      const ranked = isColdStartSkip
-        ? getColdStartFallbackRecommendations(
-            activeProducts,
-            store.orders,
-            store.interactions,
-            new Date(),
-            12
-          )
-        : rankProductsForUser(
-            activeProducts,
-            targetUser,
-            userOrders,
-            store.orders,
-            store.settings,
-            store.interactions,
-            {
-              excludeProductIdsForDiversity: purchasedIds,
-              timePeriod: timeContext.period,
-            }
-          );
+      const ranked =
+        algorithmUsed === 'bestseller_only'
+          ? rankProductsWithABAlgorithm(
+              'bestseller_only',
+              activeProducts,
+              targetUser,
+              userOrders,
+              { timePeriod: timeContext.period }
+            )
+          : isColdStartSkip
+          ? getColdStartFallbackRecommendations(
+              activeProducts,
+              store.orders,
+              store.interactions,
+              new Date(),
+              12
+            )
+          : rankProductsWithABAlgorithm(
+              algorithmUsed,
+              activeProducts,
+              targetUser,
+              userOrders,
+              {
+                excludeProductIdsForDiversity: purchasedIds,
+                timePeriod: timeContext.period,
+              }
+            );
 
       if (type === 'similar') {
         let seedProductId = '';
@@ -3028,20 +3631,36 @@ async function startServer() {
       const primaryItems = sourcePool.slice(0, 5).map((r, idx) => ({
         product: r.product,
         matchPercent: r.matchPercent,
-        dynamicTag: isColdStartSkip
-          ? r.product.isBestSeller
-            ? 'Bestseller'
-            : 'Khám phá mới'
-          : `Hợp gu ${r.matchPercent}%`,
-        reasonLine: isColdStartSkip
-          ? buildDynamicMenuReasonLine(r.product, timeContext.period, idx)
-          : r.reasonLine,
+        dynamicTag:
+          algorithmUsed === 'bestseller_only' || isColdStartSkip
+            ? r.product.isBestSeller
+              ? 'Bestseller'
+              : 'Khám phá mới'
+            : `Hợp gu ${r.matchPercent}%`,
+        reasonLine:
+          algorithmUsed === 'bestseller_only' || isColdStartSkip
+            ? buildDynamicMenuReasonLine(r.product, timeContext.period, idx)
+            : r.reasonLine,
       }));
+
+      recordABImpression(
+        actorId,
+        primaryItems[0]?.product?.id,
+        'menu',
+        experimentVariant
+      );
 
       const payload = {
         actorId,
         isMember: true,
-        mode: isColdStartSkip ? 'member_cold_start' : 'member_taste',
+        experimentVariant,
+        algorithmUsed,
+        mode:
+          algorithmUsed === 'bestseller_only'
+            ? 'ab_bestseller_only'
+            : isColdStartSkip
+            ? 'member_cold_start'
+            : 'member_taste',
         timeContext,
         userName: targetUser.name,
         items: primaryItems,
@@ -3331,15 +3950,27 @@ async function startServer() {
         tastePreferences: resolvedPrefs,
       };
 
-      const cacheKey = `${actorId}|for_you|${timeContext.period}|${isMember}|${resolvedTags.join(
+      const experimentVariant = resolveExperimentVariant(actorId, isMember);
+      const algorithmUsed = getAlgorithmForVariant(experimentVariant);
+
+      const cacheKey = `${actorId}|for_you|${experimentVariant}|${algorithmUsed}|${timeContext.period}|${isMember}|${resolvedTags.join(
         ','
       )}|${JSON.stringify(resolvedPrefs || {})}|${limit}|${offset}`;
 
       const cachedEntry = recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
+        const cachedPayload = cachedEntry.data as { items?: Array<{ product?: Product }> };
+        recordABImpression(
+          actorId,
+          cachedPayload.items?.[0]?.product?.id,
+          'for_you',
+          experimentVariant
+        );
         res.json({
           ...cachedEntry.data,
           timeContext,
+          experimentVariant,
+          algorithmUsed,
           cached: true,
           responseTimeMs: Math.round((performance.now() - reqStart) * 100) / 100,
         });
@@ -3355,30 +3986,38 @@ async function startServer() {
           )
         : [];
 
-      const ranked = rankProductsForUser(
+      const ranked = rankProductsWithABAlgorithm(
+        algorithmUsed,
         activeProducts,
         targetUser,
         userOrders,
-        store.orders,
-        store.settings,
-        store.interactions,
         {
           timePeriod: timeContext.period,
         }
       );
 
+      const effectiveAlgoSettings = getEffectiveSettingsForABAlgorithm(algorithmUsed);
       const total = ranked.length;
       const pagedItems: ForYouRecommendationItem[] = ranked
         .slice(offset, offset + limit)
         .map((r) => ({
           product: r.product,
           matchPercent: r.matchPercent,
-          reasons: buildXaiReasonsForResult(r, targetUser, store.settings),
+          reasons: buildXaiReasonsForResult(r, targetUser, effectiveAlgoSettings),
         }));
+
+      recordABImpression(
+        actorId,
+        pagedItems[0]?.product?.id,
+        'for_you',
+        experimentVariant
+      );
 
       const payload = {
         actorId,
         isMember,
+        experimentVariant,
+        algorithmUsed,
         timeContext,
         appliedPreferences: resolvedPrefs || null,
         items: pagedItems,

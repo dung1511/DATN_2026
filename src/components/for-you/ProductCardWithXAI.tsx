@@ -81,10 +81,12 @@ export const ProductCardWithXAI: React.FC<ProductCardWithXAIProps> = ({
     >
       {/* Image Wrapper (overflow-hidden kept strictly inside image box so XAI popover is never clipped) */}
       <div className="relative mb-3.5">
-        <div className="relative overflow-hidden rounded-2xl bg-surface-container-low aspect-[4/3]">
+        <div className="relative overflow-hidden rounded-2xl bg-[#F4EEE3] aspect-[4/3]">
           <SafeImage
             src={product.image}
             alt={product.name}
+            fallbackLabel={product.name}
+            loading="lazy"
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
           />
           <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#2c4c35]/95 backdrop-blur-sm text-[#faf6ee] text-[11px] font-semibold font-mono-num shadow-sm">

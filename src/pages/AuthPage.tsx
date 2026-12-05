@@ -77,11 +77,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
     if (password.length < 6) {
       nextErrors.password = 'Mật khẩu bắt buộc có tối thiểu 6 ký tự.';
-    } else if (mode === 'login') {
-      const adminCheck = verifyAdminCredentials(normalizedPhone, password);
-      if (adminCheck.isAdminPhone && !adminCheck.isValid) {
-        nextErrors.password = 'Mật khẩu quản trị không chính xác.';
-      }
     }
 
     if (Object.keys(nextErrors).length > 0) {
@@ -90,6 +85,44 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
 
     setErrors({});
+
+    // Tài khoản Quản trị viên (0915813465) xác thực trực tiếp với Server để nhận Bearer Token
+    if (mode === 'login' && normalizedPhone === ADMIN_CREDENTIALS.phone && onStaffAuthSuccess) {
+      setSubmitting(true);
+      try {
+        let res = await fetch('/api/auth/admin-login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: normalizedPhone, password }),
+        });
+        let data = await res.json();
+        if (res.status === 428 && data.needsSetup) {
+          res = await fetch('/api/auth/admin-setup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone: normalizedPhone, password }),
+          });
+          data = await res.json();
+        }
+        if (res.ok && data.token && data.user) {
+          onStaffAuthSuccess(data.user, data.token);
+          return;
+        }
+        const adminCheck = verifyAdminCredentials(normalizedPhone, password);
+        if (!adminCheck.isValid) {
+          setErrors({ password: data.error || 'Mật khẩu quản trị không chính xác.' });
+          return;
+        }
+      } catch {
+        const adminCheck = verifyAdminCredentials(normalizedPhone, password);
+        if (!adminCheck.isValid) {
+          setErrors({ password: 'Mật khẩu quản trị không chính xác.' });
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
 
     // Tài khoản nhân viên (0909999999) xác thực trực tiếp qua Server API
     if (mode === 'login' && normalizedPhone === '0909999999' && onStaffAuthSuccess) {
