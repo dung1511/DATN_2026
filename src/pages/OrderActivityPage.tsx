@@ -34,6 +34,8 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
   const [recentOrders, setRecentOrders] = useState<Order[]>(fallbackOrders);
   const [loading, setLoading] = useState(Boolean(orderId));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  const [countdownRefetched, setCountdownRefetched] = useState<string | null>(null);
 
   const activeOrderId = orderId || order?.id || recentOrders[0]?.id || null;
 
@@ -112,6 +114,35 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     }, 3000);
     return () => window.clearInterval(timer);
   }, [activeOrderId, fetchOrderDetail, order]);
+
+  useEffect(() => {
+    if (order?.status !== 'pending') return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [order?.status]);
+
+  const pendingDeadlineSeconds = useMemo(() => {
+    if (!order || order.status !== 'pending') return null;
+    const pendingEntry = order.timeline?.find((entry) => entry.status === 'pending');
+    const createdAt = order.createdAt || pendingEntry?.time;
+    const createdAtMs = createdAt ? Date.parse(createdAt) : Number.NaN;
+    if (!Number.isFinite(createdAtMs)) return null;
+    const deadlineMs = createdAtMs + 10 * 60 * 1000;
+    return Math.max(0, Math.ceil((deadlineMs - clockNow) / 1000));
+  }, [clockNow, order]);
+
+  useEffect(() => {
+    if (
+      !activeOrderId ||
+      order?.status !== 'pending' ||
+      pendingDeadlineSeconds !== 0 ||
+      countdownRefetched === activeOrderId
+    ) {
+      return;
+    }
+    setCountdownRefetched(activeOrderId);
+    void fetchOrderDetail(activeOrderId, true);
+  }, [activeOrderId, countdownRefetched, fetchOrderDetail, order?.status, pendingDeadlineSeconds]);
 
   const statusMeta = useMemo(
     () =>
@@ -258,6 +289,30 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
                 {statusMeta.label}
               </span>
             </div>
+
+            {order.status === 'pending' && pendingDeadlineSeconds !== null && (
+              <div className="rounded-2xl border border-[#F5C57B] bg-[#FFF8EC] px-4 py-3 text-sm text-[#8A5600] flex items-center gap-2">
+                <span className="material-symbols-outlined text-[19px]">timer</span>
+                <span className="font-semibold">
+                  Quán sẽ tự động hủy sau{' '}
+                  <span className="font-mono-num">
+                    {String(Math.floor(pendingDeadlineSeconds / 60)).padStart(2, '0')}:
+                    {String(pendingDeadlineSeconds % 60).padStart(2, '0')}
+                  </span>
+                </span>
+              </div>
+            )}
+
+            {order.status === 'cancelled' &&
+              (order.cancelReason?.includes('Hệ thống tự động hủy') ||
+                order.timeline?.some((entry) =>
+                  entry.message.includes('Hệ thống tự động hủy')
+                )) && (
+                <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-sm text-[#9E2A2B]">
+                  <p className="font-bold">Rất tiếc, quán hiện đang quá tải nên chưa thể xác nhận đơn của bạn.</p>
+                  <p className="mt-1">Đơn hàng đã bị hủy.</p>
+                </div>
+              )}
 
             <StatusTimeline order={order} />
           </section>

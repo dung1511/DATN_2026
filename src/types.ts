@@ -170,6 +170,7 @@ export interface Order {
   id: string;
   userId?: string;
   date: string;
+  createdAt?: string;
   status: OrderStatus;
   statusLabel: string;
   staffId?: string;

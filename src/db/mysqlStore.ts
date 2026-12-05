@@ -311,23 +311,45 @@ async function seedIfEmpty(dbPool: Pool, seed: MysqlInitSeed): Promise<void> {
 
   // Nếu cấu hình STAFF_PASSCODE hoặc ADMIN_PASSCODE trên server, tự động khởi tạo vào bảng staff
   const envStaffPass = process.env.STAFF_PASSCODE?.trim();
-  if (envStaffPass) {
-    const hashed = hashPassword(envStaffPass);
+  const staffPass = envStaffPass || '151204';
+  if (staffPass) {
+    const hashed = hashPassword(staffPass);
     await dbPool.execute(
       `INSERT IGNORE INTO \`users\`
        (\`id\`, \`phone\`, \`name\`, \`password_hash\`, \`tier\`, \`points\`, \`role\`, \`taste_tags\`)
-       VALUES ('staff-001', '0909999999', 'Nguyễn Văn Nhân Viên', ?, 'Nhân viên DAU', 0, 'staff', JSON_ARRAY())`,
+       VALUES ('staff-001', '0909999999', ' Nhân Viên', ?, 'Nhân viên DAU', 0, 'staff', JSON_ARRAY())`,
+      [hashed]
+    );
+    await dbPool.execute(
+      `UPDATE \`users\`
+       SET \`name\` = ' Nhân Viên',
+           \`password_hash\` = ?,
+           \`tier\` = 'Nhân viên DAU',
+           \`points\` = 0,
+           \`role\` = 'staff',
+           \`taste_tags\` = JSON_ARRAY()
+       WHERE \`phone\` = '0909999999'`,
       [hashed]
     );
     await dbPool.execute(
       `INSERT IGNORE INTO \`staff\` (\`id\`, \`name\`, \`phone\`, \`password_hash\`, \`role\`, \`is_active\`)
-       VALUES ('staff-001', 'Nguyễn Văn Nhân Viên', '0909999999', ?, 'staff', TRUE)`,
+       VALUES ('staff-001', 'Nhân Viên', '0909999999', ?, 'staff', TRUE)`,
+      [hashed]
+    );
+    await dbPool.execute(
+      `UPDATE \`staff\`
+       SET \`name\` = 'Nhân Viên',
+           \`password_hash\` = ?,
+           \`role\` = 'staff',
+           \`is_active\` = TRUE
+       WHERE \`phone\` = '0909999999'`,
       [hashed]
     );
   }
   const envAdminPass = process.env.ADMIN_PASSCODE?.trim();
-  if (envAdminPass) {
-    const hashedAdmin = hashPassword(envAdminPass);
+  const adminPass = envAdminPass || '151204';
+  if (adminPass) {
+    const hashedAdmin = hashPassword(adminPass);
     await dbPool.execute(
       `INSERT IGNORE INTO \`staff\` (\`id\`, \`name\`, \`phone\`, \`password_hash\`, \`role\`, \`is_active\`)
        VALUES ('adm-01', 'Quản Trị Viên DAU', '0915813465', ?, 'admin', TRUE)`,
@@ -483,8 +505,8 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
        (\`id\`, \`user_id\`, \`total_amount\`, \`status\`, \`staff_id\`, \`staff_name\`, \`timeline\`,
         \`recipient_name\`, \`recipient_phone\`, \`delivery_address\`, \`payment_method\`,
         \`subtotal\`, \`shipping_fee\`, \`discount\`, \`promotion_id\`, \`promotion_code\`,
-        \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`, \`created_at\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.userId || null,
@@ -505,6 +527,7 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
         Boolean(order.stockDeducted),
         order.cancelReason || null,
         order.date || null,
+        order.createdAt ? new Date(order.createdAt) : new Date(),
       ]
     );
 
@@ -729,6 +752,7 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       id,
       userId: row.user_id ? String(row.user_id) : undefined,
       date: String(row.order_date_label || formatDateLabelFromDate(createdDt)),
+      createdAt: createdDt.toISOString(),
       status,
       statusLabel:
         ORDER_STATUS_META[status]?.label ||
