@@ -120,7 +120,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     [user.tastePreferences]
   );
 
-  const buildRecommendQuery = (offsetVal = 0, limitVal = 4) => {
+  const buildRecommendQuery = (offsetVal = 0, limitVal = 12) => {
     const params = new URLSearchParams();
     if (user.isSignedIn) {
       params.set('userId', user.id);
@@ -142,7 +142,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     let cancelled = false;
     setLoadingRecommend(true);
 
-    fetch(`/api/recommend/home?${buildRecommendQuery(0, 4)}`)
+    fetch(`/api/recommend/home?${buildRecommendQuery(0, 12)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data) return;
@@ -184,7 +184,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     if (!homeData?.pagination?.hasMore || loadingMoreTaste) return;
     const nextOffset = homeData.memberTasteRecommendations.length;
     setLoadingMoreTaste(true);
-    fetch(`/api/recommend/home?${buildRecommendQuery(nextOffset, 4)}`)
+    fetch(`/api/recommend/home?${buildRecommendQuery(nextOffset, 8)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || !Array.isArray(data.memberTasteRecommendations)) return;
@@ -262,16 +262,16 @@ export const HomePage: React.FC<HomePageProps> = ({
   // === GUEST & MEMBER DATA FROM BACKEND API ===
   const guestBestSellers = useMemo(() => {
     if (homeData?.bestSellers && homeData.bestSellers.length > 0) {
-      return homeData.bestSellers.slice(0, 4);
+      return homeData.bestSellers.slice(0, 8);
     }
-    return activeProducts.filter((p) => p.isBestSeller).slice(0, 4);
+    return activeProducts.filter((p) => p.isBestSeller).slice(0, 8);
   }, [homeData, activeProducts]);
 
   const guestNewArrivals = useMemo(() => {
     if (homeData?.newArrivals && homeData.newArrivals.length > 0) {
-      return homeData.newArrivals.slice(0, 4);
+      return homeData.newArrivals.slice(0, 8);
     }
-    return activeProducts.filter((p) => p.isNewArrival).slice(0, 4);
+    return activeProducts.filter((p) => p.isNewArrival).slice(0, 8);
   }, [homeData, activeProducts]);
 
   const guestDiverseFlavors = useMemo(
@@ -585,7 +585,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                 {loadingRecommend && guestDiverseFlavors.length === 0
-                  ? Array.from({ length: 4 }).map((_, idx) => (
+                  ? Array.from({ length: 8 }).map((_, idx) => (
                       <div
                         key={idx}
                         className="bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 space-y-3 animate-pulse"
@@ -851,7 +851,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
                 {loadingRecommend && memberTasteRecommendations.length === 0
-                  ? Array.from({ length: 4 }).map((_, idx) => (
+                  ? Array.from({ length: 8 }).map((_, idx) => (
                       <div
                         key={idx}
                         className="bg-surface-container-lowest rounded-3xl p-4 border border-outline-variant/45 space-y-3 animate-pulse"

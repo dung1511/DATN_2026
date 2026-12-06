@@ -50,7 +50,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         </p>
       </div>
 
-      {loading && items.length === 0 ? (
+      {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
           {Array.from({ length: 8 }).map((_, idx) => (
             <div
@@ -92,23 +92,45 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
         </div>
       ) : (
         <>
-          <div
-            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 transition-opacity duration-200 ${
-              loading ? 'opacity-60' : 'opacity-100'
-            }`}
-          >
-            {items.map((item) => (
-              <ProductCardWithXAI
-                key={item.product.id}
-                product={item.product}
-                matchPercent={item.matchPercent}
-                reasons={item.reasons}
-                disableOrdering={disableOrdering}
-                onSelectProduct={onSelectProduct}
-                onQuickAdd={onQuickAdd}
-              />
-            ))}
+          <div>
+            <h3 className="font-display text-xl font-bold text-espresso mb-4">
+              Món hợp gu nhất
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              {items.slice(0, 4).map((item) => (
+                <ProductCardWithXAI
+                  key={item.product.id}
+                  product={item.product}
+                  matchPercent={item.matchPercent}
+                  reasons={item.reasons}
+                  disableOrdering={disableOrdering}
+                  onSelectProduct={onSelectProduct}
+                  onQuickAdd={onQuickAdd}
+                />
+              ))}
+            </div>
           </div>
+
+          {items.length > 4 && (
+            <div>
+              <h3 className="font-display text-xl font-bold text-espresso mb-4">
+                Khám phá thêm
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                {items.slice(4).map((item) => (
+                  <ProductCardWithXAI
+                    key={item.product.id}
+                    product={item.product}
+                    matchPercent={item.matchPercent}
+                    reasons={item.reasons}
+                    disableOrdering={disableOrdering}
+                    onSelectProduct={onSelectProduct}
+                    onQuickAdd={onQuickAdd}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
 
           {hasMore && (
             <div className="flex justify-center pt-2">

@@ -2234,6 +2234,19 @@ export default function App() {
             onSelectProduct={handleSelectProduct}
             onQuickAdd={handleQuickAdd}
             onUpdateTastePreferences={async (prefs: TastePreferences, silent = false) => {
+              const response = await fetch('/api/user/preferences', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  userId: user.isSignedIn ? user.id : guestSessionId,
+                  sessionId: guestSessionId,
+                  tastePreferences: prefs,
+                  tasteTags: user.tasteTags,
+                }),
+              });
+              if (!response.ok) {
+                throw new Error('Không thể lưu khẩu vị của bạn.');
+              }
               setUser((prev) => ({
                 ...prev,
                 tastePreferences: prefs,
@@ -2244,16 +2257,6 @@ export default function App() {
                   c.id === user.id ? { ...c, tastePreferences: prefs } : c
                 )
               );
-              await fetch('/api/user/preferences', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  userId: user.isSignedIn ? user.id : guestSessionId,
-                  sessionId: guestSessionId,
-                  tastePreferences: prefs,
-                  tasteTags: user.tasteTags,
-                }),
-              }).catch(() => undefined);
               if (!silent) {
                 setSnackbarMessage('Đã lưu Gu của tôi & đồng bộ thuật toán gợi ý!');
               }

@@ -296,6 +296,9 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
   await ensureColumn(dbPool, 'interactions', 'experiment_variant', "`experiment_variant` VARCHAR(20) DEFAULT 'control' AFTER `is_recommended`");
   await ensureColumn(dbPool, 'products', 'stock_quantity', '`stock_quantity` INT DEFAULT 0 AFTER `is_out_of_stock`');
   await ensureColumn(dbPool, 'products', 'stock_unit', "`stock_unit` VARCHAR(20) DEFAULT 'ly' AFTER `stock_quantity`");
+  await dbPool.query(
+    'UPDATE `products` SET `stock_quantity` = 45 WHERE `stock_quantity` = 0 AND `is_out_of_stock` = FALSE'
+  );
   await ensureColumn(dbPool, 'orders', 'staff_id', '`staff_id` VARCHAR(50) DEFAULT NULL AFTER `status`');
   await ensureColumn(dbPool, 'orders', 'staff_name', '`staff_name` VARCHAR(100) DEFAULT NULL AFTER `staff_id`');
   await ensureColumn(dbPool, 'orders', 'timeline', '`timeline` JSON DEFAULT NULL AFTER `staff_name`');
@@ -1293,6 +1296,8 @@ export async function upsertProductMysql(p: Product): Promise<void> {
   if (!pool || !isMysqlConnected) return;
   try {
     const attr = getProductAttributes(p);
+    const stockQuantity = p.stockQuantity ?? (p.isOutOfStock ? 0 : 45);
+    const isOutOfStock = Boolean(p.isOutOfStock || stockQuantity <= 0);
     await pool.execute(
       `INSERT INTO \`products\`
        (\`id\`, \`name\`, \`category\`, \`base_price\`, \`image\`, \`short_desc\`,
@@ -1325,8 +1330,8 @@ export async function upsertProductMysql(p: Product): Promise<void> {
         p.shortDesc || '',
         Boolean(p.isBestSeller),
         Boolean(p.isNewArrival),
-        Boolean(p.isOutOfStock),
-        p.stockQuantity ?? 0,
+        isOutOfStock,
+        stockQuantity,
         p.stockUnit || 'ly',
         p.sweetnessLevel ?? attr.sweetness,
         p.caffeineScore ?? (attr.hasCaffeine ? attr.strength : 1),
@@ -1432,6 +1437,7 @@ export async function syncCatalogToMysql(
             : p.isOutOfStock
             ? 0
             : 45;
+        const isOutOfStock = Boolean(p.isOutOfStock || stock <= 0);
         await pool.execute(
           `INSERT INTO \`products\`
            (\`id\`, \`name\`, \`category\`, \`base_price\`, \`image\`, \`short_desc\`,
@@ -1464,7 +1470,7 @@ export async function syncCatalogToMysql(
             p.shortDesc,
             Boolean(p.isBestSeller),
             Boolean(p.isNewArrival),
-            Boolean(p.isOutOfStock),
+            isOutOfStock,
             stock,
             unit,
             p.sweetnessLevel ?? attr.sweetness,

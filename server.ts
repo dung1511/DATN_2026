@@ -42,6 +42,10 @@ import {
 } from './src/types';
 import { INITIAL_USER_PROFILE, PRODUCTS } from './src/data/dauData';
 import {
+  getCrossSellSuggestions,
+  TimeSlotKey,
+} from './src/utils/crossSell';
+import {
   buildSeededStoreOrders,
   INITIAL_MANAGED_CUSTOMERS,
   parseOrderDate,
@@ -114,6 +118,76 @@ const __dirname = path.dirname(__filename);
 
 const DB_FILE_PATH = '/tmp/dau_recommendation_db_v3.json';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+function shuffleNearTieGroups<T>(items: T[], getScore: (item: T) => number, tolerance = 3): T[] {
+  const shuffled = [...items];
+  for (let start = 0; start < shuffled.length; ) {
+    let end = start + 1;
+    while (
+      end < shuffled.length &&
+      Math.abs(getScore(shuffled[end]) - getScore(shuffled[start])) <= tolerance
+    ) {
+      end += 1;
+    }
+    for (let i = end - 1; i > start; i -= 1) {
+      const swapIndex = start + Math.floor(Math.random() * (i - start + 1));
+      [shuffled[i], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[i]];
+    }
+    start = end;
+  }
+  return shuffled;
+}
+
+function interleaveSerendipity<T extends { product: Product }>(
+  ranked: T[],
+  limit: number,
+  discoveryCount = 2
+): T[] {
+  if (ranked.length <= discoveryCount || limit <= discoveryCount) {
+    return ranked.slice(0, limit);
+  }
+  const counts = new Map<ProductCategory, number>();
+  for (const item of ranked.slice(0, limit)) {
+    counts.set(item.product.category, (counts.get(item.product.category) || 0) + 1);
+  }
+  const dominantCategory = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (!dominantCategory) return ranked.slice(0, limit);
+
+  const discoveries = ranked
+    .filter((item) => item.product.category !== dominantCategory)
+    .slice(0, discoveryCount);
+  if (discoveries.length < discoveryCount) return ranked.slice(0, limit);
+
+  const discoveryIds = new Set(discoveries.map((item) => item.product.id));
+  const mainItems = ranked
+    .filter((item) => !discoveryIds.has(item.product.id))
+    .slice(0, limit - discoveries.length);
+  if (mainItems.length + discoveries.length < limit) {
+    const included = new Set([...mainItems, ...discoveries].map((item) => item.product.id));
+    for (const item of ranked) {
+      if (mainItems.length + discoveries.length >= limit) break;
+      if (!included.has(item.product.id)) {
+        mainItems.push(item);
+        included.add(item.product.id);
+      }
+    }
+  }
+
+  const result: T[] = [];
+  let discoveryIndex = 0;
+  for (let index = 0; index < mainItems.length; index += 1) {
+    result.push(mainItems[index]);
+    if ((index === 2 || index === 6) && discoveryIndex < discoveries.length) {
+      result.push(discoveries[discoveryIndex]);
+      discoveryIndex += 1;
+    }
+  }
+  while (discoveryIndex < discoveries.length) {
+    result.push(discoveries[discoveryIndex]);
+    discoveryIndex += 1;
+  }
+  return result.slice(0, limit);
+}
 
 interface CacheEntry {
   data: Record<string, unknown>;
@@ -816,25 +890,34 @@ export function getTimeContext(referenceDate = new Date()): TimeContextInfo {
 }
 
 function parsePrefsParam(raw: unknown): TastePreferences | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
+  if (!raw) return undefined;
+  let parsed: unknown = raw;
   try {
-    const parsed = JSON.parse(raw);
+    if (typeof raw === 'string') parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const prefs = parsed as Partial<TastePreferences>;
+  try {
     if (
-      parsed &&
-      typeof parsed.caffeineStrength === 'number' &&
-      typeof parsed.sweetness === 'number' &&
-      typeof parsed.sourness === 'number' &&
-      (parsed.milkType === 'none' || parsed.milkType === 'dairy' || parsed.milkType === 'plant')
+      typeof prefs.caffeineStrength === 'number' &&
+      Number.isFinite(prefs.caffeineStrength) &&
+      typeof prefs.sweetness === 'number' &&
+      Number.isFinite(prefs.sweetness) &&
+      typeof prefs.sourness === 'number' &&
+      Number.isFinite(prefs.sourness) &&
+      (prefs.milkType === 'none' || prefs.milkType === 'dairy' || prefs.milkType === 'plant')
     ) {
       return {
-        caffeineStrength: Math.min(5, Math.max(1, Math.round(parsed.caffeineStrength))) as 1 | 2 | 3 | 4 | 5,
-        sweetness: Math.min(5, Math.max(1, Math.round(parsed.sweetness))) as 1 | 2 | 3 | 4 | 5,
-        sourness: Math.min(5, Math.max(1, Math.round(parsed.sourness))) as 1 | 2 | 3 | 4 | 5,
-        milkType: parsed.milkType,
+        caffeineStrength: Math.min(5, Math.max(1, Math.round(prefs.caffeineStrength))) as 1 | 2 | 3 | 4 | 5,
+        sweetness: Math.min(5, Math.max(1, Math.round(prefs.sweetness))) as 1 | 2 | 3 | 4 | 5,
+        sourness: Math.min(5, Math.max(1, Math.round(prefs.sourness))) as 1 | 2 | 3 | 4 | 5,
+        milkType: prefs.milkType,
       };
     }
   } catch {
-    // ignore malformed prefs
+    return undefined;
   }
   return undefined;
 }
@@ -980,7 +1063,7 @@ async function startServer() {
       randomizeTies?: boolean;
     }
   ): RankedProductResult[] => {
-    if (algo === 'bestseller_only') {
+    if (algo === 'bestseller_only' && !targetUser.tastePreferences) {
       const bestMap = computeBestsellerScoreMap(
         activeProducts,
         store.orders,
@@ -4124,9 +4207,19 @@ async function startServer() {
       const cachedEntry = recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
         const cachedPayload = cachedEntry.data as {
-          memberTasteRecommendations?: Array<{ product?: Product }>;
+          memberTasteRecommendations?: Array<{ product?: Product; score?: number }>;
           bestSellers?: Product[];
         };
+        const variedMemberRecommendations = shuffleNearTieGroups(
+          cachedPayload.memberTasteRecommendations || [],
+          (item) => Number(item.score || 0)
+        );
+        const variedGuestFlavors = getGuestHomeRecommendations(
+          store.products.filter((product) => !product.isOutOfStock),
+          store.interactions.filter((event) => event.user_id === actorId),
+          store.orders,
+          store.settings
+        );
         const firstRecId =
           cachedPayload.memberTasteRecommendations?.[0]?.product?.id ||
           cachedPayload.bestSellers?.[0]?.id;
@@ -4134,6 +4227,8 @@ async function startServer() {
         const responseTimeMs = Math.round((performance.now() - reqStart) * 100) / 100;
         res.json({
           ...cachedEntry.data,
+          memberTasteRecommendations: variedMemberRecommendations,
+          guestDiverseFlavors: variedGuestFlavors,
           timeContext,
           experimentVariant,
           algorithmUsed,
@@ -4153,8 +4248,8 @@ async function startServer() {
             Number(matchesTimeContextProduct(b, timeContext.period)) -
             Number(matchesTimeContextProduct(a, timeContext.period))
         )
-        .slice(0, 4);
-      const newArrivals = activeProducts.filter((p) => p.isNewArrival).slice(0, 4);
+        .slice(0, 8);
+      const newArrivals = activeProducts.filter((p) => p.isNewArrival).slice(0, 8);
       const sessionInteractions = store.interactions.filter((ev) => ev.user_id === actorId);
       const guestDiverseFlavors = getGuestHomeRecommendations(
         activeProducts,
@@ -4243,14 +4338,15 @@ async function startServer() {
               {
                 excludeProductIdsForDiversity: purchasedIds,
                 timePeriod: timeContext.period,
+                randomizeTies: true,
               }
             );
 
-      const memberTastePool = ranked.filter(
+      const memberTastePool = interleaveSerendipity(ranked.filter(
         (r) =>
           (algorithmUsed === 'bestseller_only' || !purchasedIds.has(r.product.id)) &&
           (r.product.category === 'drinks' || r.product.category === 'pastries')
-      );
+      ), ranked.length, 2);
 
       const pagedTasteRecommendations = memberTastePool
         .slice(offset, offset + limit)
@@ -4335,7 +4431,8 @@ async function startServer() {
   // 5. GET /api/recommend/similar/:productId - Món tương tự dựa trên Cosine Similarity + Collaborative + Rule nhóm món
   app.get('/api/recommend/similar/:productId', (req, res) => {
     const productId = req.params.productId;
-    const limit = Math.min(10, Math.max(1, Number(req.query.limit) || 4));
+    const limit = Math.min(10, Math.max(1, Number(req.query.limit) || 8));
+    const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
     const target = store.products.find((p) => p.id === productId);
     if (!target) {
       res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
@@ -4348,13 +4445,18 @@ async function startServer() {
       activeProducts,
       store.orders,
       store.settings,
-      limit,
+      40,
       store.interactions
     );
 
+    const page = shuffleNearTieGroups(
+      similar.slice(offset, offset + limit),
+      (item) => item.matchPercent,
+      2
+    );
     res.json({
       productId,
-      similar: similar.map((item) => ({
+      similar: page.map((item) => ({
         product: item.product,
         productId: item.product.id,
         name: item.product.name,
@@ -4365,6 +4467,12 @@ async function startServer() {
         dynamicTag: item.dynamicTag,
         reasonLine: item.reasonLine,
       })),
+      pagination: {
+        total: similar.length,
+        limit,
+        offset,
+        hasMore: offset + limit < similar.length,
+      },
     });
   });
 
@@ -4936,6 +5044,119 @@ async function startServer() {
     }
   });
 
+  // Cart recommendations are computed in memory so tab changes do not depend on MySQL latency.
+  app.get('/api/recommend/cart-cross-sell', (req, res) => {
+    try {
+      const reqStart = performance.now();
+      const rawIds = String(req.query.productIds || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .slice(0, 20);
+      const cartProducts = rawIds
+        .map((id) => store.products.find((product) => product.id === id))
+        .filter((product): product is Product => Boolean(product));
+      const cartIds = new Set(cartProducts.map((product) => product.id));
+      const rawSlot = String(req.query.timeSlot || '');
+      const validSlots: TimeSlotKey[] = ['morning', 'noon', 'afternoon', 'evening'];
+      const timeSlot = validSlots.includes(rawSlot as TimeSlotKey)
+        ? (rawSlot as TimeSlotKey)
+        : undefined;
+      const limit = Math.min(4, Math.max(3, Number(req.query.limit) || 4));
+      const activeProducts = store.products.filter((product) => !product.isOutOfStock);
+      const cartItems = cartProducts.map((product) => ({
+        cartKey: product.id,
+        productId: product.id,
+        name: product.name,
+        image: product.image,
+        unitPrice: product.basePrice,
+        quantity: 1,
+      }));
+      const scored = new Map<
+        string,
+        { product: Product; score: number; pairCount: number; reason: string; timeBadge?: string }
+      >();
+
+      for (const anchor of cartProducts) {
+        const suggestions = getCrossSellSuggestions(
+          anchor,
+          cartItems,
+          activeProducts,
+          activeProducts.length,
+          { timeSlot }
+        );
+        for (const suggestion of suggestions) {
+          if (cartIds.has(suggestion.product.id)) continue;
+          const current = scored.get(suggestion.product.id);
+          if (current) {
+            current.score += suggestion.score;
+          } else {
+            scored.set(suggestion.product.id, {
+              product: suggestion.product,
+              score: suggestion.score,
+              pairCount: 0,
+              reason: suggestion.reason,
+              timeBadge: suggestion.timeBadge,
+            });
+          }
+        }
+      }
+
+      for (const order of store.orders) {
+        if (order.status === 'cancelled') continue;
+        const orderIds = Array.from(new Set(order.items.map((item) => item.productId)));
+        const anchorsInOrder = orderIds.filter((id) => cartIds.has(id));
+        if (anchorsInOrder.length === 0) continue;
+        for (const productId of orderIds) {
+          if (cartIds.has(productId)) continue;
+          const product = activeProducts.find((item) => item.id === productId);
+          if (!product) continue;
+          const current = scored.get(productId) || {
+            product,
+            score: 0,
+            pairCount: 0,
+            reason: 'Thường được mua cùng các món trong giỏ',
+          };
+          current.pairCount += anchorsInOrder.length;
+          current.score += anchorsInOrder.length * 8;
+          scored.set(productId, current);
+        }
+      }
+
+      const ranked = Array.from(scored.values()).sort((a, b) => b.score - a.score);
+      for (let start = 0; start < ranked.length; ) {
+        let end = start + 1;
+        while (
+          end < ranked.length &&
+          ranked[start].score - ranked[end].score <= Math.max(1, ranked[start].score * 0.025)
+        ) {
+          end += 1;
+        }
+        for (let i = end - 1; i > start; i -= 1) {
+          const swapIndex = start + Math.floor(Math.random() * (i - start + 1));
+          [ranked[i], ranked[swapIndex]] = [ranked[swapIndex], ranked[i]];
+        }
+        start = end;
+      }
+
+      res.json({
+        timeSlot: timeSlot || 'current',
+        items: ranked.slice(0, limit).map(({ product, reason, score, pairCount, timeBadge }) => ({
+          product,
+          reason: pairCount > 0 ? `Thường mua chung · ${pairCount} lượt` : reason,
+          score,
+          pairCount,
+          timeBadge,
+        })),
+        responseTimeMs: Math.round((performance.now() - reqStart) * 100) / 100,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi máy chủ khi tải gợi ý cho giỏ hàng.',
+      });
+    }
+  });
+
   // 8. GET /api/recommend/swipe-deck - Lấy bộ thẻ vuốt đa dạng tương phản để giải quyết Cold Start
   app.get('/api/recommend/swipe-deck', async (req, res) => {
     try {
@@ -5034,15 +5255,127 @@ async function startServer() {
     }
   });
 
-  // 9. GET /api/recommend/for-you - Trang Dành riêng cho bạn kèm Explainable AI (XAI) & phân trang
-  app.get('/api/recommend/for-you', (req, res) => {
+  // Personalized collection feeds use in-memory orders/interactions and remain cache-free
+  // so near-equal candidates can vary between visits.
+  app.get('/api/recommend/collections', (req, res) => {
     try {
       const reqStart = performance.now();
-      const timeContext = getTimeContext(new Date());
+      const kind = String(req.query.kind || '');
+      if (kind !== 'collaborative' && kind !== 'discovery') {
+        res.status(400).json({ error: 'Loại bộ sưu tập không hợp lệ.' });
+        return;
+      }
+
       const userId = String(req.query.userId || '').trim();
       const sessionId = String(req.query.sessionId || '').trim();
       const parsedPrefs = parsePrefsParam(req.query.prefs);
-      const rawPriority = String(req.query.priority || '').trim();
+      const isMember = Boolean(userId && !userId.startsWith('dau_sess_'));
+      const actorId = isMember ? userId : sessionId || 'dau_sess_anonymous';
+      const matchedCustomer = isMember
+        ? store.users.find((customer) => customer.id === userId)
+        : undefined;
+      const seededCustomer = isMember
+        ? INITIAL_MANAGED_CUSTOMERS.find((customer) => customer.id === userId)
+        : undefined;
+      const targetUser: UserProfile = {
+        ...INITIAL_USER_PROFILE,
+        id: actorId,
+        isSignedIn: isMember,
+        name: matchedCustomer?.name || seededCustomer?.name || INITIAL_USER_PROFILE.name,
+        tasteTags:
+          matchedCustomer?.tasteTags ||
+          seededCustomer?.tasteTags ||
+          (userId === 'cus-01' ? INITIAL_USER_PROFILE.tasteTags : []),
+        tastePreferences:
+          parsedPrefs ||
+          matchedCustomer?.tastePreferences ||
+          sessionTastePrefsMap.get(actorId) ||
+          seededCustomer?.tastePreferences ||
+          (userId === 'cus-01' ? INITIAL_USER_PROFILE.tastePreferences : undefined),
+      };
+      const userOrders = isMember
+        ? store.orders.filter(
+            (order) => order.status !== 'cancelled' && order.userId === userId
+          )
+        : [];
+      const purchasedIds = new Set(
+        userOrders.flatMap((order) => order.items.map((item) => item.productId))
+      );
+      const limit = Math.min(10, Math.max(1, Math.floor(Number(req.query.limit) || 10)));
+      const offset = Math.max(0, Math.floor(Number(req.query.offset) || 0));
+      const activeProducts = store.products.filter((product) => !product.isOutOfStock);
+      const ranked = rankProductsForUser(
+        activeProducts,
+        targetUser,
+        userOrders,
+        store.orders,
+        getEffectiveSettingsForABAlgorithm(getAlgorithmForVariant(resolveExperimentVariant(actorId, isMember))),
+        store.interactions,
+        { randomizeTies: true }
+      );
+      const candidates =
+        kind === 'collaborative'
+          ? [...ranked].sort(
+              (a, b) =>
+                b.collabScore - a.collabScore ||
+                b.hybridScore - a.hybridScore ||
+                a.product.id.localeCompare(b.product.id)
+            )
+          : ranked
+              .filter((item) => !purchasedIds.has(item.product.id))
+              .sort(
+                (a, b) =>
+                  b.cosineScore - a.cosineScore ||
+                  b.hybridScore - a.hybridScore ||
+                  a.product.id.localeCompare(b.product.id)
+              );
+      const collectionCandidates =
+        kind === 'discovery'
+          ? interleaveSerendipity(candidates, candidates.length, 2)
+          : candidates;
+      const pageCandidates = shuffleNearTieGroups(
+        collectionCandidates.slice(offset, offset + limit),
+        (item) => (kind === 'collaborative' ? item.collabScore : item.cosineScore),
+        0.025
+      );
+      const items = pageCandidates.map((item) => ({
+        product: item.product,
+        matchPercent: item.matchPercent,
+        score: kind === 'collaborative' ? item.collabScore : item.cosineScore,
+        reasonLine: item.reasonLine,
+      }));
+
+      res.json({
+        kind,
+        items,
+        pagination: {
+          total: collectionCandidates.length,
+          limit,
+          offset,
+          hasMore: offset + limit < collectionCandidates.length,
+        },
+        responseTimeMs: Math.round((performance.now() - reqStart) * 100) / 100,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Lỗi máy chủ khi tải bộ sưu tập gợi ý.',
+      });
+    }
+  });
+
+  // 9. GET /api/recommend/for-you - Trang Dành riêng cho bạn kèm Explainable AI (XAI) & phân trang
+  const handleForYouRecommendations = (req: Request, res: Response) => {
+    try {
+      const reqStart = performance.now();
+      const timeContext = getTimeContext(new Date());
+      const userId = String(req.query.userId || req.body?.userId || '').trim();
+      const sessionId = String(req.query.sessionId || req.body?.sessionId || '').trim();
+      const parsedPrefs =
+        parsePrefsParam(req.query.tastePreferences) ||
+        parsePrefsParam(req.query.prefs) ||
+        parsePrefsParam(req.body?.tastePreferences) ||
+        parsePrefsParam(req.body?.prefs);
+      const rawPriority = String(req.query.priority || req.body?.priority || '').trim();
       const priorityDimension: TastePriorityDimension | undefined =
         rawPriority === 'sweetness' ||
         rawPriority === 'sourness' ||
@@ -5051,8 +5384,8 @@ async function startServer() {
           ? rawPriority
           : undefined;
 
-      const rawLimit = Number(req.query.limit);
-      const rawOffset = Number(req.query.offset);
+      const rawLimit = Number(req.query.limit ?? req.body?.limit);
+      const rawOffset = Number(req.query.offset ?? req.body?.offset);
       const limit = Math.min(16, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 14));
       const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
 
@@ -5072,10 +5405,11 @@ async function startServer() {
 
       const resolvedPrefs =
         parsedPrefs ||
-        matchedCustomer?.tastePreferences ||
-        sessionTastePrefsMap.get(actorId) ||
-        seededCustomer?.tastePreferences ||
-        (userId === 'cus-01' ? INITIAL_USER_PROFILE.tastePreferences : undefined);
+        (isMember
+          ? matchedCustomer?.tastePreferences ||
+            seededCustomer?.tastePreferences ||
+            (userId === 'cus-01' ? INITIAL_USER_PROFILE.tastePreferences : undefined)
+          : undefined);
 
       const targetUser: UserProfile = {
         ...INITIAL_USER_PROFILE,
@@ -5089,14 +5423,22 @@ async function startServer() {
       const experimentVariant = resolveExperimentVariant(actorId, isMember);
       const algorithmUsed = getAlgorithmForVariant(experimentVariant);
 
-      const bypassCache = Boolean(parsedPrefs || priorityDimension || req.query.refresh === '1');
+      const bypassCache = Boolean(
+        priorityDimension || req.query.refresh === '1' || req.body?.refresh === true
+      );
       const cacheKey = `${actorId}|for_you|${experimentVariant}|${algorithmUsed}|${timeContext.period}|${isMember}|${resolvedTags.join(
         ','
       )}|${JSON.stringify(resolvedPrefs || {})}|${priorityDimension || ''}|${limit}|${offset}`;
 
       const cachedEntry = bypassCache ? undefined : recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
-        const cachedPayload = cachedEntry.data as { items?: Array<{ product?: Product }> };
+        const cachedPayload = cachedEntry.data as {
+          items?: Array<{ product?: Product; matchPercent?: number }>;
+        };
+        const variedItems = shuffleNearTieGroups(
+          cachedPayload.items || [],
+          (item) => Number(item.matchPercent || 0)
+        );
         recordABImpression(
           actorId,
           cachedPayload.items?.[0]?.product?.id,
@@ -5105,6 +5447,7 @@ async function startServer() {
         );
         res.json({
           ...cachedEntry.data,
+          items: variedItems,
           timeContext,
           experimentVariant,
           algorithmUsed,
@@ -5136,7 +5479,7 @@ async function startServer() {
       );
 
       // Giới hạn tuyển chọn tinh gọn 12–16 món phù hợp nhất (mặc định 14 món)
-      const curatedPool = ranked.slice(0, Math.min(14, ranked.length));
+      const curatedPool = interleaveSerendipity(ranked, ranked.length, 2);
       const effectiveAlgoSettings = getEffectiveSettingsForABAlgorithm(algorithmUsed);
       const total = curatedPool.length;
       const pagedItems: ForYouRecommendationItem[] = curatedPool
@@ -5185,7 +5528,9 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Lỗi máy chủ khi tải gợi ý cá nhân hóa.',
       });
     }
-  });
+  };
+  app.get('/api/recommend/for-you', handleForYouRecommendations);
+  app.post('/api/recommend/for-you', handleForYouRecommendations);
 
   // 10. GET /api/recommend/recently-viewed - Lấy tối đa 5 sản phẩm người dùng vừa xem/click gần nhất
   app.get('/api/recommend/recently-viewed', async (req, res) => {

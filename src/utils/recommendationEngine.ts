@@ -830,9 +830,17 @@ export function rankProductsForUser(
         return true;
       });
 
-  const nonMismatchCandidates = baseCandidates.filter((p) => !isHardMismatchProduct(p));
+  const preferenceCandidates =
+    activePrefs?.milkType === 'none'
+      ? baseCandidates.filter(
+          (product) => getProductMilkType(product, getProductAttributes(product)) === 'none'
+        )
+      : baseCandidates;
+  const nonMismatchCandidates = preferenceCandidates.filter(
+    (product) => !isHardMismatchProduct(product)
+  );
   const applyHardExclusion = Boolean(activePrefs && nonMismatchCandidates.length >= 16);
-  const candidateProducts = applyHardExclusion ? nonMismatchCandidates : baseCandidates;
+  const candidateProducts = applyHardExclusion ? nonMismatchCandidates : preferenceCandidates;
 
   const sweetPriorityMult = priorityDimension === 'sweetness' ? 2.0 : 1.0;
   const sourPriorityMult = priorityDimension === 'sourness' ? 2.0 : 1.0;
@@ -976,18 +984,32 @@ export function rankProductsForUser(
     };
   });
 
-  // Sắp xếp thô kèm tie-breaker có kiểm soát trước khi áp dụng Diversity Interleaving
-  rawResults.sort((a, b) => {
-    const relDiff = Math.abs(b.hybridScore - a.hybridScore) / Math.max(1e-6, Math.max(b.hybridScore, a.hybridScore));
-    if (randomizeTies && relDiff <= 0.025) {
-      return Math.random() - 0.5;
-    }
-    return (
+  // Shuffle adjacent near-tie groups after a deterministic sort; random comparators
+  // can violate Array.sort's ordering contract and produce unstable rankings.
+  rawResults.sort(
+    (a, b) =>
       b.hybridScore - a.hybridScore ||
       b.cosineScore - a.cosineScore ||
       a.product.id.localeCompare(b.product.id)
-    );
-  });
+  );
+  if (randomizeTies) {
+    for (let start = 0; start < rawResults.length; ) {
+      let end = start + 1;
+      while (
+        end < rawResults.length &&
+        (rawResults[start].hybridScore - rawResults[end].hybridScore) /
+          Math.max(1e-6, rawResults[start].hybridScore) <=
+          0.025
+      ) {
+        end += 1;
+      }
+      for (let i = end - 1; i > start; i -= 1) {
+        const swapIndex = start + Math.floor(Math.random() * (i - start + 1));
+        [rawResults[i], rawResults[swapIndex]] = [rawResults[swapIndex], rawResults[i]];
+      }
+      start = end;
+    }
+  }
 
   const selected: RankedProductResult[] = [];
   const remaining = [...rawResults];
@@ -1259,15 +1281,28 @@ export function getGuestHomeRecommendations(
 
   const targetGroups: { flavor: FlavorProfile; groupTag: string }[] = [
     { flavor: 'Trái cây', groupTag: 'Trà trái cây' },
+    { flavor: 'Trà nguyên bản', groupTag: 'Trà nguyên bản' },
+    { flavor: 'Cà phê', groupTag: 'Cà phê' },
+    { flavor: 'Cacao & Matcha', groupTag: 'Cacao · Matcha' },
     { flavor: 'Sữa hạt', groupTag: 'Trà sữa · Sữa hạt' },
     { flavor: 'Thảo mộc', groupTag: 'Trà thảo mộc' },
     { flavor: 'Bánh ngọt', groupTag: 'Bánh ngọt' },
+    { flavor: 'Trà cụ', groupTag: 'Trà cụ & quà tặng' },
   ];
 
   const pickedIds = new Set<string>();
   const diverse: GuestDiverseItem[] = [];
 
   for (const grp of targetGroups) {
+    const getCandidateBoost = (product: Product): number => {
+      const attr = getProductAttributes(product);
+      return (
+        (sessionFlavorBoost.get(attr.flavorProfile) || 0) * 0.2 +
+        (bestsellerMap.get(product.id) || 0) * (settings.bestsellerWeight / 100 + 0.3) +
+        (product.isNewArrival ? 0.12 : 0) -
+        (clickedIds.has(product.id) ? 0.08 : 0)
+      );
+    };
     const candidates = active
       .filter((p) => {
         if (pickedIds.has(p.id)) return false;
@@ -1277,19 +1312,23 @@ export function getGuestHomeRecommendations(
         }
         return attr.flavorProfile === grp.flavor;
       })
-      .sort((a, b) => {
-        const aBoost =
-          (sessionFlavorBoost.get(getProductAttributes(a).flavorProfile) || 0) * 0.2 +
-          (bestsellerMap.get(a.id) || 0) * (settings.bestsellerWeight / 100 + 0.3) +
-          (a.isNewArrival ? 0.12 : 0) -
-          (clickedIds.has(a.id) ? 0.08 : 0);
-        const bBoost =
-          (sessionFlavorBoost.get(getProductAttributes(b).flavorProfile) || 0) * 0.2 +
-          (bestsellerMap.get(b.id) || 0) * (settings.bestsellerWeight / 100 + 0.3) +
-          (b.isNewArrival ? 0.12 : 0) -
-          (clickedIds.has(b.id) ? 0.08 : 0);
-        return bBoost - aBoost;
-      });
+      .sort((a, b) => getCandidateBoost(b) - getCandidateBoost(a));
+
+    for (let start = 0; start < candidates.length; ) {
+      let end = start + 1;
+      while (
+        end < candidates.length &&
+        getCandidateBoost(candidates[start]) - getCandidateBoost(candidates[end]) <=
+          Math.max(0.005, Math.abs(getCandidateBoost(candidates[start])) * 0.025)
+      ) {
+        end += 1;
+      }
+      for (let i = end - 1; i > start; i -= 1) {
+        const swapIndex = start + Math.floor(Math.random() * (i - start + 1));
+        [candidates[i], candidates[swapIndex]] = [candidates[swapIndex], candidates[i]];
+      }
+      start = end;
+    }
 
     const chosen = candidates[0];
     if (chosen) {

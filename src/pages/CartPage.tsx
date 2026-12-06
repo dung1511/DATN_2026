@@ -7,8 +7,12 @@ import {
   STANDARD_SHIPPING_FEE,
   VOUCHERS,
 } from '../data/dauData';
-import { getCartCrossSellByConfig } from '../data/customizationSuggestions';
 import { SafeImage } from '../components/SafeImage';
+import {
+  resolveTimeSlotFromDate,
+  TIME_SLOT_CONFIGS,
+  TimeSlotKey,
+} from '../utils/crossSell';
 
 export interface GuestCheckoutReceipt {
   orderCode: string;
@@ -21,6 +25,12 @@ export interface GuestCheckoutReceipt {
 }
 
 type DeliveryOptionId = 'priority' | 'fast' | 'saver' | 'scheduled';
+
+interface CartCrossSellItem {
+  product: Product;
+  reason: string;
+  timeBadge?: string;
+}
 
 export interface CheckoutActionResult {
   ok: boolean;
@@ -165,6 +175,13 @@ export const CartPage: React.FC<CartPageProps> = ({
   const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [selectedSuggestionSlot, setSelectedSuggestionSlot] = useState<TimeSlotKey>(() =>
+    resolveTimeSlotFromDate()
+  );
+  const [cartSuggestions, setCartSuggestions] = useState<CartCrossSellItem[]>([]);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+  const [suggestionsRefreshKey, setSuggestionsRefreshKey] = useState(0);
 
   const isAccountSuspended = Boolean(
     disableOrdering || (user.isSignedIn && user.accountStatus === 'suspended')
@@ -200,6 +217,57 @@ export const CartPage: React.FC<CartPageProps> = ({
       setDeliveryOption('fast');
     }
   }, [isNearClosing, deliveryOption]);
+
+  const cartProductIds = useMemo(
+    () => Array.from(new Set(cart.map((item) => item.productId))),
+    [cart]
+  );
+
+  useEffect(() => {
+    if (cartProductIds.length === 0) {
+      setCartSuggestions([]);
+      setSuggestionsError(null);
+      setSuggestionsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSuggestionsLoading(true);
+    setSuggestionsError(null);
+    const params = new URLSearchParams({
+      productIds: cartProductIds.join(','),
+      timeSlot: selectedSuggestionSlot,
+      limit: '4',
+    });
+
+    fetch(`/api/recommend/cart-cross-sell?${params}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.error || 'Không thể tải gợi ý mua kèm.');
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (!cancelled) {
+          setCartSuggestions(Array.isArray(data.items) ? data.items : []);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setCartSuggestions([]);
+        setSuggestionsError(
+          err instanceof Error ? err.message : 'Đã xảy ra lỗi khi tải gợi ý mua kèm.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setSuggestionsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [cartProductIds, selectedSuggestionSlot, suggestionsRefreshKey]);
 
   const subtotal = useMemo(
     () => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
@@ -324,12 +392,10 @@ export const CartPage: React.FC<CartPageProps> = ({
     setSimulatedAlertOpen(true);
   };
 
-  // Gợi ý "Thường được đặt cùng" từ file cấu hình trung tâm customizationSuggestions.ts
-  const {
-    config: activeSuggestionConfig,
-    anchorProduct: suggestionAnchor,
-    suggestions: categoryCrossSell,
-  } = getCartCrossSellByConfig(cart, PRODUCTS, 4);
+  const activeSuggestionConfig = TIME_SLOT_CONFIGS[selectedSuggestionSlot];
+  const suggestionAnchor = cart.length
+    ? PRODUCTS.find((product) => product.id === cart[cart.length - 1].productId)
+    : undefined;
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 relative">
@@ -606,7 +672,7 @@ export const CartPage: React.FC<CartPageProps> = ({
               </div>
             </section>
 
-            {/* 2. THƯỜNG ĐƯỢC ĐẶT CÙNG (Mục gợi ý món ăn & nước liên quan ngay dưới danh sách đơn) */}
+            {/* 2. GỢI Ý MUA KÈM THEO KHUNG GIỜ */}
             <section className="bg-surface-container-lowest rounded-3xl p-5 sm:p-6 shadow-zen border border-outline-variant/40 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -614,66 +680,130 @@ export const CartPage: React.FC<CartPageProps> = ({
                     <span className="material-symbols-outlined text-[20px] text-[#00b14f]">
                       auto_awesome
                     </span>
-                    <span>Thường được đặt cùng</span>
+                    <span>{activeSuggestionConfig.headline}</span>
                   </h2>
                   <p className="text-xs text-on-surface-variant mt-0.5">
-                    {activeSuggestionConfig.cartCrossSellEyebrow}
-                    {suggestionAnchor ? ` · Hợp với ${suggestionAnchor.name}` : ''}
+                    {activeSuggestionConfig.subtitle}
+                    {suggestionAnchor ? ` · Cá nhân hóa theo ${suggestionAnchor.name} trong giỏ` : ''}
                   </p>
                 </div>
                 <span className="text-[11px] font-semibold text-[#2c4c35] bg-[#FBF9F5] border border-[#7FA882]/40 px-3 py-1 rounded-full">
-                  Nhóm {activeSuggestionConfig.groupLabel}
+                  {activeSuggestionConfig.timeRangeLabel}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {categoryCrossSell.map((p) => (
-                  <div
-                    key={p.id}
-                    className="rounded-2xl border border-outline-variant/40 bg-[#FBF9F5]/75 hover:bg-[#FBF9F5] hover:border-[#00b14f]/55 p-3 flex items-center gap-3 transition-all"
-                  >
+              <div
+                className="flex gap-2 overflow-x-auto no-scrollbar pb-1"
+                role="tablist"
+                aria-label="Khung giờ gợi ý"
+              >
+                {(Object.keys(TIME_SLOT_CONFIGS) as TimeSlotKey[]).map((slot) => {
+                  const config = TIME_SLOT_CONFIGS[slot];
+                  const isSelected = selectedSuggestionSlot === slot;
+                  return (
                     <button
+                      key={slot}
                       type="button"
-                      onClick={() => onSelectProduct(p.id)}
-                      className="w-16 h-16 rounded-xl overflow-hidden bg-surface-container shrink-0 cursor-pointer"
+                      role="tab"
+                      aria-selected={isSelected}
+                      onClick={() => setSelectedSuggestionSlot(slot)}
+                      className={`shrink-0 rounded-full px-4 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#2c4c35] text-white'
+                          : 'bg-[#FBF9F5] text-espresso border border-outline-variant/50 hover:border-[#2c4c35]/50'
+                      }`}
                     >
-                      <SafeImage
-                        src={p.image}
-                        alt={p.name}
-                        className="w-full h-full object-cover"
-                      />
+                      {config.label}
                     </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setSuggestionsRefreshKey((key) => key + 1)}
+                  className="ml-auto shrink-0 rounded-full px-3 py-2 text-xs font-semibold text-[#2c4c35] hover:bg-[#7FA882]/15 cursor-pointer"
+                  aria-label="Tải lại gợi ý"
+                  title="Tải lại gợi ý"
+                >
+                  <span className="material-symbols-outlined text-[17px] align-middle">refresh</span>
+                </button>
+              </div>
 
-                    <div className="flex-1 min-w-0">
+              {suggestionsError && (
+                <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-xs text-red-700">
+                  {suggestionsError}
+                </p>
+              )}
+
+              {suggestionsLoading ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5" aria-busy="true">
+                  {[0, 1, 2, 3].map((item) => (
+                    <div
+                      key={item}
+                      className="h-[88px] rounded-2xl border border-outline-variant/30 bg-[#FBF9F5] animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {cartSuggestions.length === 0 ? (
+                    <p className="col-span-full rounded-xl bg-[#FBF9F5] px-4 py-5 text-center text-xs text-on-surface-variant">
+                      Chưa tìm thấy món phù hợp cho khung giờ này.
+                    </p>
+                  ) : (
+                    cartSuggestions.map(({ product: p, reason, timeBadge }) => (
+                      <div
+                      key={p.id}
+                      className="rounded-2xl border border-outline-variant/40 bg-[#FBF9F5]/75 hover:bg-[#FBF9F5] hover:border-[#00b14f]/55 p-3 flex items-center gap-3 transition-all"
+                      >
                       <button
                         type="button"
                         onClick={() => onSelectProduct(p.id)}
-                        className="text-left font-display text-sm font-bold text-espresso hover:text-[#00b14f] truncate block w-full cursor-pointer"
+                        className="w-16 h-16 rounded-xl overflow-hidden bg-surface-container shrink-0 cursor-pointer"
                       >
-                        {p.name}
+                        <SafeImage
+                          src={p.image}
+                          alt={p.name}
+                          className="w-full h-full object-cover"
+                        />
                       </button>
-                      <p className="text-[11px] text-on-surface-variant truncate mt-0.5">
-                        {p.shortDesc}
-                      </p>
-                      <p className="font-mono-num text-xs font-bold text-espresso mt-1">
-                        {formatVnd(p.basePrice)}
-                      </p>
-                    </div>
 
-                    {!isAccountSuspended && (
-                      <button
-                        type="button"
-                        onClick={() => onQuickAdd(p)}
-                        className="w-9 h-9 rounded-full bg-white border border-[#00b14f] text-[#00b14f] hover:bg-[#00b14f] hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-xs"
-                        aria-label={`Thêm ${p.name}`}
-                        title={`Chọn & thêm ${p.name}`}
-                      >
-                        <span className="material-symbols-outlined text-[19px]">add</span>
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+                      <div className="flex-1 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onSelectProduct(p.id)}
+                          className="text-left font-display text-sm font-bold text-espresso hover:text-[#00b14f] truncate block w-full cursor-pointer"
+                        >
+                          {p.name}
+                        </button>
+                        <p className="text-[11px] text-on-surface-variant truncate mt-0.5">
+                          {p.shortDesc}
+                        </p>
+                        <p className="text-[10px] text-[#2c4c35] truncate mt-0.5">
+                          {timeBadge ? `${timeBadge} · ` : ''}
+                          {reason}
+                        </p>
+                        <p className="font-mono-num text-xs font-bold text-espresso mt-1">
+                          {formatVnd(p.basePrice)}
+                        </p>
+                      </div>
+
+                      {!isAccountSuspended && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickAdd(p)}
+                          className="h-9 shrink-0 rounded-full bg-white px-2.5 text-[#00b14f] border border-[#00b14f] hover:bg-[#00b14f] hover:text-white flex items-center justify-center gap-0.5 transition-colors cursor-pointer shadow-xs"
+                          aria-label={`Thêm nhanh ${p.name}`}
+                          title={`Thêm nhanh ${p.name}`}
+                        >
+                          <span className="material-symbols-outlined text-[19px]">add</span>
+                          <span className="hidden sm:inline text-[10px] font-semibold">Thêm nhanh</span>
+                        </button>
+                      )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
             </section>
 
             {/* 3. DỤNG CỤ ĂN UỐNG (Checkbox như GrabFood) */}

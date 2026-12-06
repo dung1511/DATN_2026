@@ -5,10 +5,11 @@ import { MilkPreference, TastePreferences } from '../../types';
 interface PreferencePanelProps {
   preferences: TastePreferences;
   isSyncing?: boolean;
+  isSignedIn: boolean;
   onDebouncedChange: (
     nextPreferences: TastePreferences,
     changedField?: keyof TastePreferences
-  ) => void;
+  ) => void | Promise<void>;
 }
 
 const STRENGTH_LABELS: Record<number, string> = {
@@ -44,10 +45,11 @@ const MILK_OPTIONS: Array<{ value: MilkPreference; label: string; desc: string }
 export const PreferencePanel: React.FC<PreferencePanelProps> = ({
   preferences,
   isSyncing = false,
+  isSignedIn,
   onDebouncedChange,
 }) => {
   const [localPrefs, setLocalPrefs] = useState<TastePreferences>(preferences);
-  const [status, setStatus] = useState<'idle' | 'waiting' | 'saved'>('idle');
+  const [status, setStatus] = useState<'idle' | 'waiting' | 'saved' | 'error'>('idle');
   const isDirtyRef = useRef(false);
   const lastChangedFieldRef = useRef<keyof TastePreferences | undefined>(undefined);
   const onDebouncedChangeRef = useRef(onDebouncedChange);
@@ -64,9 +66,10 @@ export const PreferencePanel: React.FC<PreferencePanelProps> = ({
     setStatus('waiting');
     const timer = window.setTimeout(() => {
       isDirtyRef.current = false;
-      onDebouncedChangeRef.current(localPrefs, lastChangedFieldRef.current);
-      setStatus('saved');
-    }, 400);
+      Promise.resolve(onDebouncedChangeRef.current(localPrefs, lastChangedFieldRef.current))
+        .then(() => setStatus('saved'))
+        .catch(() => setStatus('error'));
+    }, 500);
     return () => {
       window.clearTimeout(timer);
     };
@@ -117,7 +120,12 @@ export const PreferencePanel: React.FC<PreferencePanelProps> = ({
           {status === 'saved' && !isSyncing && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#2c4c35] text-[#faf6ee]">
               <Check className="w-3.5 h-3.5" />
-              Đã đồng bộ khẩu vị
+              {isSignedIn ? 'Đã lưu khẩu vị' : 'Gu dùng thử đã cập nhật'}
+            </span>
+          )}
+          {status === 'error' && !isSyncing && (
+            <span role="alert" className="text-xs font-medium text-red-700">
+              Không thể lưu khẩu vị. Vui lòng thử lại.
             </span>
           )}
         </div>
