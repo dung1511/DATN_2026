@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS `orders` (
   `user_id` VARCHAR(50) DEFAULT NULL,
   `total_amount` INT NOT NULL,
   `status` VARCHAR(30) DEFAULT 'delivered',
+  `is_delayed` BOOLEAN DEFAULT FALSE,
   `recipient_name` VARCHAR(120) DEFAULT NULL,
   `recipient_phone` VARCHAR(20) DEFAULT NULL,
   `delivery_address` VARCHAR(255) DEFAULT NULL,

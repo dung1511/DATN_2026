@@ -29,7 +29,7 @@ export const StatusTimeline: React.FC<StatusTimelineProps> = ({
     { time: string; message: string; staffName?: string }
   >();
   for (const entry of timeline) {
-    entryByStatus.set(entry.status, entry);
+    if (!entry.systemAlert) entryByStatus.set(entry.status, entry);
   }
 
   return (

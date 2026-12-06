@@ -155,6 +155,7 @@ export interface OrderTimelineEntry {
   time: string;
   message: string;
   staffName?: string;
+  systemAlert?: boolean;
 }
 
 export interface OrderItem {
@@ -171,8 +172,10 @@ export interface Order {
   userId?: string;
   date: string;
   createdAt?: string;
+  pendingTimeoutMinutes?: number;
   status: OrderStatus;
   statusLabel: string;
+  isDelayed?: boolean;
   staffId?: string;
   staffName?: string;
   timeline?: OrderTimelineEntry[];

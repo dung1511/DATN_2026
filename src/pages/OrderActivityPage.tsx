@@ -127,7 +127,8 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     const createdAt = order.createdAt || pendingEntry?.time;
     const createdAtMs = createdAt ? Date.parse(createdAt) : Number.NaN;
     if (!Number.isFinite(createdAtMs)) return null;
-    const deadlineMs = createdAtMs + 10 * 60 * 1000;
+    const timeoutMinutes = order.pendingTimeoutMinutes ?? 10;
+    const deadlineMs = createdAtMs + timeoutMinutes * 60 * 1000;
     return Math.max(0, Math.ceil((deadlineMs - clockNow) / 1000));
   }, [clockNow, order]);
 
@@ -151,6 +152,22 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
         : ORDER_STATUS_META.pending,
     [order]
   );
+  const delayedOrderMessage =
+    order?.isDelayed && order.status === 'preparing'
+      ? 'Quán đang chuẩn bị món hơi lâu. Admin đã được thông báo.'
+      : order?.isDelayed && order.status === 'delivering'
+      ? 'Shipper đang giao hơi lâu. Admin đã được thông báo.'
+      : order?.isDelayed && order.status === 'arrived'
+      ? 'Shipper đang chờ bạn nhận hàng.'
+      : undefined;
+  const timeoutCancellationMessage =
+    order?.cancelReason ||
+    order?.timeline?.find((entry) =>
+      entry.message.toLowerCase().includes('tự động hủy')
+    )?.message;
+  const wasCancelledByTimeout =
+    order?.status === 'cancelled' &&
+    Boolean(timeoutCancellationMessage?.toLowerCase().includes('tự động hủy'));
 
   const switchableOrders = useMemo(() => {
     const map = new Map<string, Order>();
@@ -303,16 +320,25 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
               </div>
             )}
 
-            {order.status === 'cancelled' &&
-              (order.cancelReason?.includes('Hệ thống tự động hủy') ||
-                order.timeline?.some((entry) =>
-                  entry.message.includes('Hệ thống tự động hủy')
-                )) && (
-                <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-sm text-[#9E2A2B]">
-                  <p className="font-bold">Rất tiếc, quán hiện đang quá tải nên chưa thể xác nhận đơn của bạn.</p>
-                  <p className="mt-1">Đơn hàng đã bị hủy.</p>
-                </div>
-              )}
+            {delayedOrderMessage && (
+              <div
+                className={`rounded-2xl border px-4 py-3 text-sm font-semibold ${
+                  order.status === 'preparing'
+                    ? 'border-[#F5C57B] bg-[#FFF8EC] text-[#8A5600]'
+                    : 'border-[#F5B5B0] bg-[#FDECEC] text-[#9E2A2B]'
+                }`}
+                role="alert"
+              >
+                {delayedOrderMessage}
+              </div>
+            )}
+
+            {wasCancelledByTimeout && (
+              <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-sm text-[#9E2A2B]" role="alert">
+                <p className="font-bold">Rất tiếc, đơn hàng đã bị tự động hủy do quán không thể xử lý kịp thời.</p>
+                <p className="mt-1">Lý do: {timeoutCancellationMessage}</p>
+              </div>
+            )}
 
             <StatusTimeline order={order} />
           </section>

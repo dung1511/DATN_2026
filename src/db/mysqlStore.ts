@@ -148,6 +148,7 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`user_id\` VARCHAR(50) DEFAULT NULL,
       \`total_amount\` INT NOT NULL,
       \`status\` VARCHAR(30) DEFAULT 'pending',
+      \`is_delayed\` BOOLEAN DEFAULT FALSE,
       \`staff_id\` VARCHAR(50) DEFAULT NULL,
       \`staff_name\` VARCHAR(100) DEFAULT NULL,
       \`timeline\` JSON DEFAULT NULL,
@@ -263,6 +264,7 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
   await ensureColumn(dbPool, 'orders', 'stock_deducted', '`stock_deducted` BOOLEAN DEFAULT FALSE AFTER `promotion_code`');
   await ensureColumn(dbPool, 'orders', 'cancel_reason', '`cancel_reason` VARCHAR(255) DEFAULT NULL AFTER `stock_deducted`');
   await ensureColumn(dbPool, 'orders', 'order_date_label', '`order_date_label` VARCHAR(50) DEFAULT NULL AFTER `cancel_reason`');
+  await ensureColumn(dbPool, 'orders', 'is_delayed', '`is_delayed` BOOLEAN DEFAULT FALSE AFTER `status`');
   await dbPool.query("ALTER TABLE `orders` MODIFY COLUMN `status` VARCHAR(30) DEFAULT 'pending'");
   await dbPool.query(
     "ALTER TABLE `interactions` MODIFY COLUMN `action` ENUM('view', 'click', 'add_to_cart', 'purchase', 'like', 'dislike') NOT NULL"
@@ -505,8 +507,8 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
        (\`id\`, \`user_id\`, \`total_amount\`, \`status\`, \`staff_id\`, \`staff_name\`, \`timeline\`,
         \`recipient_name\`, \`recipient_phone\`, \`delivery_address\`, \`payment_method\`,
         \`subtotal\`, \`shipping_fee\`, \`discount\`, \`promotion_id\`, \`promotion_code\`,
-        \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`, \`created_at\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`, \`created_at\`, \`is_delayed\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.userId || null,
@@ -528,6 +530,7 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
         order.cancelReason || null,
         order.date || null,
         order.createdAt ? new Date(order.createdAt) : new Date(),
+        Boolean(order.isDelayed),
       ]
     );
 
@@ -754,6 +757,7 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       date: String(row.order_date_label || formatDateLabelFromDate(createdDt)),
       createdAt: createdDt.toISOString(),
       status,
+      isDelayed: Boolean(row.is_delayed),
       statusLabel:
         ORDER_STATUS_META[status]?.label ||
         (status === 'cancelled'
@@ -1026,7 +1030,7 @@ export async function updateOrderStatusMysql(
   staffId: string,
   staffName: string,
   timeline: OrderTimelineEntry[],
-  options?: { stockDeducted?: boolean; cancelReason?: string }
+  options?: { stockDeducted?: boolean; cancelReason?: string; isDelayed?: boolean }
 ): Promise<void> {
   if (!pool || !isMysqlConnected) return;
   try {
@@ -1037,7 +1041,8 @@ export async function updateOrderStatusMysql(
            \`staff_name\` = ?,
            \`timeline\` = ?,
            \`stock_deducted\` = COALESCE(?, \`stock_deducted\`),
-           \`cancel_reason\` = COALESCE(?, \`cancel_reason\`)
+           \`cancel_reason\` = COALESCE(?, \`cancel_reason\`),
+           \`is_delayed\` = COALESCE(?, \`is_delayed\`)
        WHERE \`id\` = ?`,
       [
         status,
@@ -1046,6 +1051,7 @@ export async function updateOrderStatusMysql(
         JSON.stringify(timeline),
         typeof options?.stockDeducted === 'boolean' ? options.stockDeducted : null,
         options?.cancelReason ?? null,
+        typeof options?.isDelayed === 'boolean' ? options.isDelayed : null,
         orderId,
       ]
     );

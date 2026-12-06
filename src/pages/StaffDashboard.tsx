@@ -96,6 +96,12 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   const [loading, setLoading] = useState(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
+  const [orderClock, setOrderClock] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setOrderClock(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Modal hủy đơn an toàn cho iframe (thay window.prompt)
   const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
@@ -651,10 +657,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {orders.map((order) => (
+            {[...orders]
+              .sort((a, b) => Number(Boolean(b.isDelayed)) - Number(Boolean(a.isDelayed)))
+              .map((order) => (
               <StaffOrderCard
                 key={order.id}
                 order={order}
+                now={orderClock}
                 isUpdating={updatingOrderId === order.id}
                 onAdvanceStatus={(id, nextStatus) =>
                   void handleAdvanceStatus(id, nextStatus)
@@ -664,7 +673,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   setCancelReason('');
                 }}
               />
-            ))}
+              ))}
           </div>
         )}
       </main>

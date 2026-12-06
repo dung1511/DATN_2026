@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import {
   AlgorithmSettings,
   CustomerSegmentType,
@@ -92,6 +92,16 @@ const CATEGORY_LABELS: Record<ProductCategory, string> = {
   'tea-gifts': 'Trà khô & Quà tặng',
   accessories: 'Phụ kiện',
 };
+
+function getOrderStageElapsedMinutes(order: Order, now: number): number | null {
+  const stageTime = [...(order.timeline || [])]
+    .reverse()
+    .find((entry) => entry.status === order.status && !entry.systemAlert)?.time;
+  const stageTimeMs = stageTime ? Date.parse(stageTime) : Number.NaN;
+  return Number.isFinite(stageTimeMs)
+    ? Math.max(0, Math.floor((now - stageTimeMs) / 60000))
+    : null;
+}
 
 function getTodayIso(): string {
   const d = new Date();
@@ -197,6 +207,44 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
+  const [incidentOrders, setIncidentOrders] = useState<Order[]>([]);
+  const [incidentError, setIncidentError] = useState<string | null>(null);
+  const [incidentClock, setIncidentClock] = useState(() => Date.now());
+
+  const fetchOrderIncidents = useCallback(async () => {
+    if (!adminToken) {
+      setIncidentOrders([]);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/admin/orders/incidents', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401 || res.status === 403) {
+        onClearAdminToken?.();
+        setIncidentError('Phiên quản trị đã hết hạn. Vui lòng đăng nhập lại.');
+        return;
+      }
+      if (!res.ok) throw new Error('Không thể tải danh sách đơn hàng đang gặp sự cố.');
+      const data = await res.json();
+      setIncidentOrders(Array.isArray(data.incidents) ? data.incidents as Order[] : []);
+      setIncidentError(null);
+    } catch (error) {
+      setIncidentError(
+        error instanceof Error ? error.message : 'Lỗi kết nối khi tải danh sách sự cố.'
+      );
+    }
+  }, [adminToken, onClearAdminToken]);
+
+  useEffect(() => {
+    void fetchOrderIncidents();
+    const timer = window.setInterval(() => {
+      setIncidentClock(Date.now());
+      void fetchOrderIncidents();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [fetchOrderIncidents]);
 
   // Lọc đơn hàng theo bộ lọc thời gian Admin chọn
   const filteredOrders = useMemo(
@@ -814,6 +862,64 @@ export const AdminPage: React.FC<AdminPageProps> = ({
            * ================================================================= */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
+              <section className="rounded-2xl border border-[#F5B5B0] bg-white p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[#9E2A2B]">
+                      Đơn hàng đang gặp sự cố
+                    </h2>
+                    <p className="text-xs text-on-surface-variant mt-1">
+                      Đơn đang trễ hoặc vừa bị hệ thống tự động hủy trong 24 giờ qua.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-[#FDECEC] px-3 py-1 text-xs font-bold text-[#9E2A2B]">
+                    {incidentOrders.length} đơn
+                  </span>
+                </div>
+                {incidentError && (
+                  <p className="text-xs text-[#9E2A2B]" role="alert">{incidentError}</p>
+                )}
+                {incidentOrders.length === 0 ? (
+                  <p className="rounded-xl bg-[#FAF7F2] px-4 py-3 text-sm text-on-surface-variant">
+                    Hiện không có đơn hàng nào cần can thiệp.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[#EFE9DD]">
+                    {incidentOrders.map((incident) => {
+                      const statusMeta = ORDER_STATUS_META[incident.status] || ORDER_STATUS_META.pending;
+                      const elapsedMinutes = getOrderStageElapsedMinutes(incident, incidentClock);
+                      return (
+                        <button
+                          key={incident.id}
+                          type="button"
+                          onClick={() => setInspectingOrder(incident)}
+                          className="w-full flex flex-wrap items-center justify-between gap-3 py-3 text-left hover:bg-[#FAF7F2] cursor-pointer"
+                        >
+                          <span className="min-w-[220px] flex-1">
+                            <span className="block font-mono-num font-bold text-espresso">
+                              {incident.id} · {incident.recipientName}
+                            </span>
+                            <span className="block text-xs text-on-surface-variant mt-1">
+                              {incident.staffName || incident.staffId || 'Chưa phân công nhân viên'}
+                              {elapsedMinutes !== null && ` · ${elapsedMinutes} phút ở trạng thái này`}
+                            </span>
+                            {incident.status === 'cancelled' && incident.cancelReason && (
+                              <span className="block text-xs text-[#9E2A2B] mt-1">
+                                {incident.cancelReason}
+                              </span>
+                            )}
+                          </span>
+                          <span className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${statusMeta.badgeClass}`}>
+                            {incident.isDelayed ? 'Trễ · ' : ''}{statusMeta.label}
+                          </span>
+                          <span className="text-xs font-semibold text-[#2C4C35]">Xem chi tiết →</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
               {/* 4 KPI Summary Cards (1px hairline border, tabular figures) */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                 {/* KPI 1: Tổng doanh thu */}
@@ -2962,6 +3068,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                   <strong className="font-mono-num text-primary">
                     {formatVnd(inspectingOrder.total)}
                   </strong>
+                </p>
+                <p className="text-xs text-on-surface-variant mt-1">
+                  Nhân viên: {inspectingOrder.staffName || inspectingOrder.staffId || 'Chưa phân công'}
+                  {getOrderStageElapsedMinutes(inspectingOrder, incidentClock) !== null &&
+                    ` · ${getOrderStageElapsedMinutes(inspectingOrder, incidentClock)} phút ở trạng thái này`}
+                  {inspectingOrder.isDelayed && ' · ĐANG TRỄ'}
                 </p>
               </div>
               <button

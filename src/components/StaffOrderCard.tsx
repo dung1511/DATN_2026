@@ -9,6 +9,7 @@ import {
 
 interface StaffOrderCardProps {
   order: Order;
+  now?: number;
   isUpdating?: boolean;
   onAdvanceStatus: (orderId: string, nextStatus: OrderStatus) => void;
   onRequestCancel: (order: Order) => void;
@@ -16,6 +17,7 @@ interface StaffOrderCardProps {
 
 export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
   order,
+  now = Date.now(),
   isUpdating = false,
   onAdvanceStatus,
   onRequestCancel,
@@ -24,9 +26,20 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
   const statusMeta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
   const nextAction = STAFF_NEXT_ACTION_MAP[order.status];
   const isTerminal = isTerminalOrderStatus(order.status);
+  const stageStartedAt = [...(order.timeline || [])]
+    .reverse()
+    .find((entry) => entry.status === order.status && !entry.systemAlert)?.time;
+  const stageStartedAtMs = stageStartedAt ? Date.parse(stageStartedAt) : Number.NaN;
+  const elapsedMinutes = Number.isFinite(stageStartedAtMs)
+    ? Math.max(0, Math.floor((now - stageStartedAtMs) / 60000))
+    : null;
 
   return (
-    <article className="bg-white border border-[#E4DDD0] rounded-2xl p-5 flex flex-col justify-between gap-4 transition-shadow hover:shadow-sm">
+    <article className={`bg-white border rounded-2xl p-5 flex flex-col justify-between gap-4 transition-shadow hover:shadow-sm ${
+      order.isDelayed
+        ? 'border-[#D92D20] ring-2 ring-[#FEE4E2] animate-pulse'
+        : 'border-[#E4DDD0]'
+    }`}>
       <div className="space-y-3.5">
         {/* Header: Mã đơn rút gọn + Trạng thái */}
         <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#EFE9DD]">
@@ -44,6 +57,17 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
             {statusMeta.label}
           </span>
         </div>
+
+        {elapsedMinutes !== null && (
+          <div className={`rounded-xl border px-3 py-2 text-xs font-bold ${
+            order.isDelayed
+              ? 'border-[#F5B5B0] bg-[#FDECEC] text-[#B42318]'
+              : 'border-[#EFE9DD] bg-[#FAF7F2] text-on-surface-variant'
+          }`}>
+            {order.isDelayed ? 'ĐANG TRỄ · ' : ''}
+            Đã ở trạng thái này {elapsedMinutes} phút
+          </div>
+        )}
 
         {/* Thông tin khách hàng & địa chỉ */}
         <div className="p-3 rounded-xl bg-[#FAF7F2] border border-[#EFE9DD] space-y-1 text-xs">

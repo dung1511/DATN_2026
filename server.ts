@@ -158,6 +158,19 @@ const PENDING_TIMEOUT_MINUTES = Math.max(
   1,
   Number.parseInt(process.env.PENDING_TIMEOUT_MINUTES || '10', 10) || 10
 );
+const ORDER_STAGE_TIMEOUT_MINUTES: Partial<Record<OrderStatus, number>> = {
+  pending: PENDING_TIMEOUT_MINUTES,
+  confirmed: 15,
+  preparing: 20,
+  ready: 10,
+  delivering: 30,
+  arrived: 15,
+};
+const DELAY_TRACKED_STATUSES = new Set<OrderStatus>([
+  'preparing',
+  'delivering',
+  'arrived',
+]);
 
 interface StaffSessionPayload {
   id: string;
@@ -426,59 +439,141 @@ function persistStore(store: RecommendationStore) {
   }
 }
 
-function cancelExpiredPendingOrders(store: RecommendationStore): number {
+function getOrderStageStartedAt(order: Order): number | null {
+  const timeline = ensureOrderTimeline(order);
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const entry = timeline[index];
+    if (entry.status !== order.status || entry.systemAlert) continue;
+    const timestamp = Date.parse(entry.time);
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
+
+  if (order.status === 'pending' && order.createdAt) {
+    const createdAt = Date.parse(order.createdAt);
+    return Number.isFinite(createdAt) ? createdAt : null;
+  }
+  return null;
+}
+
+async function checkStuckOrders(store: RecommendationStore): Promise<number> {
   const now = Date.now();
-  const timeoutMs = PENDING_TIMEOUT_MINUTES * 60 * 1000;
-  let cancelledCount = 0;
+  const updatedOrders: Order[] = [];
 
-  store.orders = store.orders.map((order) => {
-    if (order.status !== 'pending') return order;
+  for (let index = 0; index < store.orders.length; index += 1) {
+    const order = store.orders[index];
+    const timeoutMinutes = ORDER_STAGE_TIMEOUT_MINUTES[order.status];
+    if (!timeoutMinutes) continue;
 
-    const pendingEntry = ensureOrderTimeline(order).find((entry) => entry.status === 'pending');
-    const createdAtRaw =
-      order.createdAt ||
-      pendingEntry?.time ||
-      order.timeline?.find((entry) => entry.status === 'pending')?.time ||
-      order.date;
-    const createdAtMs = Date.parse(createdAtRaw);
-    if (!Number.isFinite(createdAtMs) || now - createdAtMs < timeoutMs) return order;
+    const stageStartedAt = getOrderStageStartedAt(order);
+    if (stageStartedAt === null || now - stageStartedAt < timeoutMinutes * 60 * 1000) {
+      continue;
+    }
 
-    const cancelledAt = new Date().toISOString();
+    const timestamp = new Date(now).toISOString();
     const timeline = ensureOrderTimeline(order);
-    const autoCancelMessage =
-      `Hệ thống tự động hủy do quán không phản hồi quá ${PENDING_TIMEOUT_MINUTES} phút`;
-    const cancelledOrder: Order = {
-      ...order,
-      status: 'cancelled',
-      statusLabel: ORDER_STATUS_META.cancelled.label,
-      cancelReason: autoCancelMessage,
-      timeline: [
-        ...timeline,
+    let updatedOrder: Order;
+
+    // Pending quá 10 phút: hủy vì cửa hàng chưa xác nhận.
+    if (order.status === 'pending') {
+      const message = 'Tự động hủy do quán không phản hồi quá 10 phút';
+      updatedOrder = {
+        ...order,
+        status: 'cancelled',
+        statusLabel: ORDER_STATUS_META.cancelled.label,
+        cancelReason: message,
+        isDelayed: false,
+        timeline: [...timeline, { status: 'cancelled', time: timestamp, message }],
+      };
+    // Confirmed quá 15 phút: hủy và ghi log ID nhân viên phụ trách.
+    } else if (order.status === 'confirmed') {
+      const message = 'Tự động hủy do quán không bắt đầu pha chế sau 15 phút';
+      updatedOrder = {
+        ...order,
+        status: 'cancelled',
+        statusLabel: ORDER_STATUS_META.cancelled.label,
+        cancelReason: message,
+        isDelayed: false,
+        timeline: [...timeline, { status: 'cancelled', time: timestamp, message }],
+      };
+      console.warn(
+        `[ORDER-TIMEOUT] Hủy đơn ${order.id} sau 15 phút chưa pha chế; staffId=${order.staffId || 'unknown'}`
+      );
+    // Preparing quá 20 phút: đánh dấu trễ một lần, không đổi trạng thái.
+    } else if (order.status === 'preparing' && !order.isDelayed) {
+      const message = 'Pha chế quá lâu, Admin đã được báo';
+      updatedOrder = {
+        ...order,
+        isDelayed: true,
+        timeline: [...timeline, {
+          status: 'preparing',
+          time: timestamp,
+          message,
+          systemAlert: true,
+        }],
+      };
+    // Ready quá 10 phút: hủy vì chưa có nhân viên giao hàng.
+    } else if (order.status === 'ready') {
+      const message = 'Tự động hủy do không có nhân viên giao hàng sau 10 phút';
+      updatedOrder = {
+        ...order,
+        status: 'cancelled',
+        statusLabel: ORDER_STATUS_META.cancelled.label,
+        cancelReason: message,
+        isDelayed: false,
+        timeline: [...timeline, { status: 'cancelled', time: timestamp, message }],
+      };
+    // Delivering quá 30 phút: đánh dấu trễ một lần, không đổi trạng thái.
+    } else if (order.status === 'delivering' && !order.isDelayed) {
+      const message = 'Giao hàng quá lâu, Admin đã được báo';
+      updatedOrder = {
+        ...order,
+        isDelayed: true,
+        timeline: [...timeline, {
+          status: 'delivering',
+          time: timestamp,
+          message,
+          systemAlert: true,
+        }],
+      };
+    // Arrived quá 15 phút: đánh dấu trễ một lần, không đổi trạng thái.
+    } else if (order.status === 'arrived' && !order.isDelayed) {
+      const message = 'Khách chưa nhận hàng, shipper đang chờ';
+      updatedOrder = {
+        ...order,
+        isDelayed: true,
+        timeline: [...timeline, {
+          status: 'arrived',
+          time: timestamp,
+          message,
+          systemAlert: true,
+        }],
+      };
+    } else {
+      continue;
+    }
+
+    store.orders[index] = updatedOrder;
+    updatedOrders.push(updatedOrder);
+  }
+
+  if (updatedOrders.length === 0) return 0;
+  persistStore(store);
+  await Promise.all(
+    updatedOrders.map((order) =>
+      updateOrderStatusMysql(
+        order.id,
+        order.status,
+        order.staffId || '',
+        order.staffName || '',
+        order.timeline || [],
         {
-          status: 'cancelled',
-          time: cancelledAt,
-          message: autoCancelMessage,
-        },
-      ],
-    };
-
-    cancelledCount += 1;
-    void updateOrderStatusMysql(
-      cancelledOrder.id,
-      'cancelled',
-      '',
-      '',
-      cancelledOrder.timeline || [],
-      { cancelReason: autoCancelMessage }
-    );
-    console.warn(
-      `[PENDING-TIMEOUT] Hủy đơn ${cancelledOrder.id}: quá ${PENDING_TIMEOUT_MINUTES} phút`
-    );
-    return cancelledOrder;
-  });
-
-  if (cancelledCount > 0) persistStore(store);
-  return cancelledCount;
+          cancelReason: order.cancelReason,
+          isDelayed: Boolean(order.isDelayed),
+        }
+      )
+    )
+  );
+  return updatedOrders.length;
 }
 
 const VALID_ACTIONS = new Set<InteractionAction>([
@@ -598,14 +693,25 @@ async function startServer() {
     persistStore(store);
   }
 
-  // Quét đơn pending hết hạn mỗi phút và hủy nếu quán không phản hồi.
-  cancelExpiredPendingOrders(store);
-  setInterval(() => {
-    const cancelledCount = cancelExpiredPendingOrders(store);
-    if (cancelledCount > 0) {
-      console.log(`[PENDING-TIMEOUT] Đã tự động hủy ${cancelledCount} đơn hàng`);
+  let isCheckingStuckOrders = false;
+  const runStuckOrderCheck = async () => {
+    if (isCheckingStuckOrders) return;
+    isCheckingStuckOrders = true;
+    try {
+      const updatedCount = await checkStuckOrders(store);
+      if (updatedCount > 0) {
+        console.log(`[ORDER-TIMEOUT] Đã xử lý ${updatedCount} đơn quá hạn`);
+      }
+    } catch (error) {
+      console.error('[ORDER-TIMEOUT] Không thể quét đơn quá hạn:', error);
+    } finally {
+      isCheckingStuckOrders = false;
     }
-  }, 60 * 1000);
+  };
+
+  // Start one scan immediately, then scan asynchronously once per minute.
+  void runStuckOrderCheck();
+  setInterval(() => void runStuckOrderCheck(), 60 * 1000);
 
   const VALID_AB_ALGORITHMS = new Set<ABAlgorithmType>([
     'hybrid',
@@ -1452,9 +1558,8 @@ async function startServer() {
 
     const normalizedOrder: Order = {
       ...incoming,
-      createdAt: incoming.createdAt && !Number.isNaN(Date.parse(incoming.createdAt))
-        ? new Date(incoming.createdAt).toISOString()
-        : nowIso,
+      createdAt: nowIso,
+      pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
       promotionId: incoming.promotionId ?? null,
       promotionCode: incoming.promotionCode ?? null,
       stockDeducted: false,
@@ -1487,9 +1592,10 @@ async function startServer() {
 
   // 1e. GET /api/orders & GET /api/orders/:orderId - Tra cứu danh sách đơn và chi tiết + timeline realtime
   app.get('/api/orders', (_req, res) => {
-    cancelExpiredPendingOrders(store);
+    void runStuckOrderCheck();
     const enriched = store.orders.map((o) => ({
       ...o,
+      pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
       createdAt: o.createdAt || (
         ensureOrderTimeline(o).find((entry) => entry.status === 'pending')?.time ||
         o.date
@@ -1500,7 +1606,7 @@ async function startServer() {
   });
 
   app.get('/api/orders/:orderId', (req, res) => {
-    cancelExpiredPendingOrders(store);
+    void runStuckOrderCheck();
     const rawId = decodeURIComponent(String(req.params.orderId || '')).trim();
     const normalizedLookup = rawId.replace(/^#/, '').toLowerCase();
     const found = store.orders.find(
@@ -1515,6 +1621,7 @@ async function startServer() {
     res.json({
       order: {
         ...found,
+        pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
         createdAt: found.createdAt || (
           ensureOrderTimeline(found).find((entry) => entry.status === 'pending')?.time ||
           found.date
@@ -1526,6 +1633,7 @@ async function startServer() {
 
   // 1f. STAFF APIs: GET /api/staff/orders, GET /api/staff/notifications, PATCH /api/staff/orders/:orderId/status
   app.get('/api/staff/orders', requireStaffAuth, (req, res) => {
+    void runStuckOrderCheck();
     const tab = String(req.query.tab || 'barista') === 'delivery' ? 'delivery' : 'barista';
     const matching = store.orders
       .filter((o) =>
@@ -1534,7 +1642,8 @@ async function startServer() {
       .map((o) => ({
         ...o,
         timeline: ensureOrderTimeline(o),
-      }));
+      }))
+      .sort((a, b) => Number(Boolean(b.isDelayed)) - Number(Boolean(a.isDelayed)));
 
     const baristaCount = store.orders.filter((o) => isBaristaStatus(o.status)).length;
     const deliveryCount = store.orders.filter((o) => isDeliveryStatus(o.status)).length;
@@ -1550,6 +1659,7 @@ async function startServer() {
   });
 
   app.get('/api/staff/notifications', requireStaffAuth, (_req, res) => {
+    void runStuckOrderCheck();
     const pending = store.orders.filter((o) => o.status === 'pending').length;
     const ready = store.orders.filter((o) => o.status === 'ready').length;
     const baristaCount = store.orders.filter((o) => isBaristaStatus(o.status)).length;
@@ -1572,8 +1682,17 @@ async function startServer() {
     'completed',
     'cancelled',
   ]);
+  const NEXT_STAFF_STATUSES: Partial<Record<OrderStatus, OrderStatus[]>> = {
+    pending: ['confirmed', 'cancelled'],
+    confirmed: ['preparing', 'cancelled'],
+    preparing: ['ready', 'cancelled'],
+    ready: ['delivering', 'cancelled'],
+    delivering: ['arrived', 'cancelled'],
+    arrived: ['completed', 'cancelled'],
+  };
 
   app.patch('/api/staff/orders/:orderId/status', requireStaffAuth, (req, res) => {
+    void runStuckOrderCheck();
     const rawId = decodeURIComponent(String(req.params.orderId || '')).trim();
     const normalizedLookup = rawId.replace(/^#/, '').toLowerCase();
     const orderIdx = store.orders.findIndex(
@@ -1603,6 +1722,12 @@ async function startServer() {
     const note = typeof body.note === 'string' ? body.note.trim() : '';
 
     const currentOrder = store.orders[orderIdx];
+    if (!NEXT_STAFF_STATUSES[currentOrder.status]?.includes(nextStatus)) {
+      res.status(409).json({
+        error: `Không thể chuyển đơn từ "${currentOrder.status}" sang "${nextStatus}".`,
+      });
+      return;
+    }
     const currentTimeline = ensureOrderTimeline(currentOrder);
     const message = buildStatusTimelineMessage(nextStatus, staffName, note);
     const entry: OrderTimelineEntry = {
@@ -1617,6 +1742,7 @@ async function startServer() {
       ...currentOrder,
       status: nextStatus,
       statusLabel: ORDER_STATUS_META[nextStatus]?.label || currentOrder.statusLabel,
+      isDelayed: false,
       staffId,
       staffName,
       timeline: nextTimeline,
@@ -1672,6 +1798,7 @@ async function startServer() {
       {
         stockDeducted: updatedOrder.stockDeducted,
         cancelReason: updatedOrder.cancelReason,
+        isDelayed: false,
       }
     );
 
@@ -2499,6 +2626,37 @@ async function startServer() {
     res.json({ orders: filtered, total: filtered.length });
   });
 
+  app.get('/api/admin/orders/incidents', requireAdminAuth, (_req, res) => {
+    void runStuckOrderCheck();
+    const recentCutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const incidents = store.orders
+      .filter((order) => {
+        if (order.isDelayed) return true;
+        if (order.status !== 'cancelled') return false;
+        const timeoutEntry = ensureOrderTimeline(order).find((entry) =>
+          entry.message.toLowerCase().includes('tự động hủy')
+        );
+        const timeoutAt = timeoutEntry ? Date.parse(timeoutEntry.time) : Number.NaN;
+        return Number.isFinite(timeoutAt) && timeoutAt >= recentCutoff;
+      })
+      .map((order) => ({
+        ...order,
+        createdAt: order.createdAt || '',
+        timeline: ensureOrderTimeline(order),
+      }))
+      .sort((a, b) => {
+        if (Boolean(a.isDelayed) !== Boolean(b.isDelayed)) {
+          return Number(Boolean(b.isDelayed)) - Number(Boolean(a.isDelayed));
+        }
+        const aLast = Date.parse(a.timeline[a.timeline.length - 1]?.time || '');
+        const bLast = Date.parse(b.timeline[b.timeline.length - 1]?.time || '');
+        return bLast - aLast;
+      })
+      .slice(0, 50);
+
+    res.json({ incidents, total: incidents.length });
+  });
+
   app.get('/api/admin/orders/:id', requireAdminAuth, (req, res) => {
     const rawId = decodeURIComponent(String(req.params.id || '')).trim();
     const normalizedLookup = rawId.replace(/^#/, '').toLowerCase();
@@ -2553,6 +2711,7 @@ async function startServer() {
       status: 'cancelled',
       statusLabel: ORDER_STATUS_META.cancelled.label,
       cancelReason: reason,
+      isDelayed: false,
       timeline: nextTimeline,
     };
 
@@ -2564,7 +2723,7 @@ async function startServer() {
       currentOrder.staffId || actorId,
       currentOrder.staffName || actorName,
       nextTimeline,
-      { cancelReason: reason }
+      { cancelReason: reason, isDelayed: false }
     );
     auditAdminAction(req, 'CANCEL_ORDER', updatedOrder.id);
 
