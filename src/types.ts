@@ -366,6 +366,7 @@ export interface CrossSellRecommendationItem {
   pairCount: number;
   isFallback?: boolean;
   reason?: string;
+  reasonType?: 'co_occurrence' | 'flavor_match' | 'bestseller';
 }
 
 export type XaiReasonType = 'history' | 'content' | 'collab' | 'bestseller';

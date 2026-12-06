@@ -599,15 +599,6 @@ export const MenuPage: React.FC<MenuPageProps> = ({
     (productId: string) => {
       const r = rankedResultsMap.get(productId);
       onTrackInteraction?.(productId, 'click', 'menu', Boolean(r?.dynamicTag));
-      onSelectProduct(productId);
-    },
-    [onSelectProduct, onTrackInteraction, rankedResultsMap]
-  );
-
-  const handleInspectProduct = useCallback(
-    (productId: string) => {
-      const r = rankedResultsMap.get(productId);
-      onTrackInteraction?.(productId, 'click', 'menu', Boolean(r?.dynamicTag));
       if (onOpenProductDetail) {
         onOpenProductDetail(productId);
       } else {
@@ -616,6 +607,8 @@ export const MenuPage: React.FC<MenuPageProps> = ({
     },
     [onOpenProductDetail, onSelectProduct, onTrackInteraction, rankedResultsMap]
   );
+
+  const handleInspectProduct = handleSelectWithTracking;
 
   const handleQuickAddWithTracking = useCallback(
     (product: Product) => {

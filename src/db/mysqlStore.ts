@@ -1532,23 +1532,49 @@ export async function syncCatalogToMysql(
 
 export async function queryCrossSellProductsMysql(
   productId: string,
-  limit = 3
+  limit = 3,
+  options?: { allowedCategories?: string[]; excludeIds?: string[] }
 ): Promise<Array<{ productId: string; pairCount: number }>> {
   if (!pool || !isMysqlConnected) return [];
-  const safeLimit = Math.min(10, Math.max(1, Math.floor(Number(limit) || 3)));
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(Number(limit) || 3)));
+  const allowedCategories = (options?.allowedCategories || []).filter(Boolean);
+  const excludeIds = Array.from(
+    new Set([productId, ...(options?.excludeIds || []).filter(Boolean)])
+  );
+
   try {
+    const whereClauses: string[] = [
+      'oi1.product_id = ?',
+      "o.status != 'cancelled'",
+      'p2.is_out_of_stock = 0',
+    ];
+    const params: Array<string | number> = [productId];
+
+    if (excludeIds.length > 0) {
+      whereClauses.push(`oi2.product_id NOT IN (${excludeIds.map(() => '?').join(', ')})`);
+      params.push(...excludeIds);
+    }
+
+    if (allowedCategories.length > 0) {
+      whereClauses.push(`p2.category IN (${allowedCategories.map(() => '?').join(', ')})`);
+      params.push(...allowedCategories);
+    }
+
+    params.push(safeLimit);
+
     const [rows] = await pool.query<RowDataPacket[]>(
-      `SELECT oi2.product_id AS productId, COUNT(*) AS freq
+      `SELECT oi2.product_id AS productId, COUNT(DISTINCT oi1.order_id) AS freq
        FROM \`order_items\` oi1
-       INNER JOIN \`order_items\` oi2 ON oi1.order_id = oi2.order_id
+       INNER JOIN \`order_items\` oi2
+         ON oi1.order_id = oi2.order_id
+         AND oi2.product_id != oi1.product_id
        INNER JOIN \`orders\` o ON o.id = oi1.order_id
-       WHERE oi1.product_id = ?
-         AND oi2.product_id != ?
-         AND o.status != 'cancelled'
+       INNER JOIN \`products\` p2 ON p2.id = oi2.product_id
+       WHERE ${whereClauses.join(' AND ')}
        GROUP BY oi2.product_id
        ORDER BY freq DESC
        LIMIT ?`,
-      [productId, productId, safeLimit]
+      params
     );
     return rows.map((r) => ({
       productId: String(r.productId),

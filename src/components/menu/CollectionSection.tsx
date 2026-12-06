@@ -161,7 +161,7 @@ export const CollectionSection: React.FC<CollectionSectionProps> = ({
 
           <div className="flex items-center justify-between gap-4 flex-wrap pt-1">
             <span className={`text-xs ${mutedCls}`}>
-              Nhấn vào từng món để tùy chỉnh độ ngọt, lượng đá và topping
+              Nhấn vào từng món để xem chi tiết hoặc bấm + Thêm để thêm nhanh vào giỏ
             </span>
             <button
               type="button"

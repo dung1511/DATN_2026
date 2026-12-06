@@ -4061,6 +4061,17 @@ async function startServer() {
     res.json({ products: store.products.map(normalizeProductStock) });
   });
 
+  // Lấy chi tiết một sản phẩm theo ID hoặc slug cho trang ProductDetailPage
+  app.get('/api/products/:id', (req, res) => {
+    const rawId = decodeURIComponent(String(req.params.id || '')).trim();
+    const found = store.products.find((p) => p.id === rawId || p.slug === rawId);
+    if (!found) {
+      res.status(404).json({ error: 'Không tìm thấy sản phẩm.' });
+      return;
+    }
+    res.json({ product: normalizeProductStock(found) });
+  });
+
   // Đồng bộ catalog sản phẩm, đơn hàng và danh sách/hồ sơ người dùng lên Backend (giữ trạng thái đơn & tồn kho server làm chuẩn)
   app.post('/api/recommend/sync', (req, res) => {
     const body = req.body || {};
@@ -4920,102 +4931,302 @@ async function startServer() {
   app.get('/api/recommend/menu', handleMenuRecommendRequest);
   app.get('/api/menu/recommendations', handleMenuRecommendRequest);
 
-  // 7. GET /api/recommend/cross-sell/:productId - Gợi ý mua kèm từ order_items (MySQL + Fallback thông minh)
+  function getAllowedCrossSellCategories(category: ProductCategory): ProductCategory[] {
+    if (category === 'drinks') return ['pastries', 'accessories'];
+    if (category === 'pastries') return ['drinks'];
+    if (category === 'tea-gifts') return ['accessories', 'pastries'];
+    return ['tea-gifts', 'pastries'];
+  }
+
+  function scoreCrossSellFlavorMatch(
+    target: Product,
+    candidate: Product
+  ): { score: number; traitLabel: string } {
+    const targetAttr = getProductAttributes(target);
+    const candAttr = getProductAttributes(candidate);
+    const targetText = [
+      target.name,
+      target.shortDesc,
+      ...(target.flavorTags || []),
+      ...(target.tags || []),
+      ...(target.subCategories || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const candText = [
+      candidate.name,
+      candidate.shortDesc,
+      ...(candidate.flavorTags || []),
+      ...(candidate.tags || []),
+      ...(candidate.subCategories || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    let score = 0;
+    let traitLabel = '';
+
+    // Ưu tiên Bánh ngọt hơn Phụ kiện khi món chính là Đồ uống (và không đưa voucher lên trên đồ ăn/trà cụ)
+    if (target.category === 'drinks') {
+      if (candidate.category === 'pastries') score += 14;
+      if (candidate.id === 'voucher-e-gift-200k') score -= 40;
+    } else if (target.category === 'tea-gifts' && candidate.category === 'accessories') {
+      score += 10;
+    }
+
+    const isDirectPairing =
+      Boolean(target.pairings?.includes(candidate.id)) ||
+      Boolean(candidate.pairings?.includes(target.id));
+    if (isDirectPairing) {
+      score += 22;
+    }
+
+    const targetFlavorOnly = [
+      target.name,
+      target.shortDesc,
+      ...(target.flavorTags || []),
+      ...(target.tags || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+    const candFlavorOnly = [
+      candidate.name,
+      candidate.shortDesc,
+      ...(candidate.flavorTags || []),
+      ...(candidate.tags || []),
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    const targetHasMatcha =
+      targetFlavorOnly.includes('matcha') || targetFlavorOnly.includes('trà xanh');
+    const candHasMatcha =
+      candFlavorOnly.includes('matcha') || candFlavorOnly.includes('trà xanh');
+    if (targetHasMatcha && candHasMatcha) {
+      score += 34;
+      traitLabel = 'matcha thanh dịu';
+    }
+
+    const targetIsFruityOrSour =
+      targetAttr.flavorProfile === 'Trái cây' || (target.sournessLevel ?? 1) >= 3;
+    const candIsLightSweet =
+      (candidate.sweetnessLevel ?? candAttr.sweetness) <= 2 ||
+      candText.includes('ít ngọt') ||
+      candText.includes('thanh');
+    if (targetIsFruityOrSour && candIsLightSweet) {
+      score += 28;
+      if (!traitLabel) traitLabel = 'thanh mát ít ngọt';
+    }
+
+    const targetIsHerbal =
+      targetAttr.flavorProfile === 'Thảo mộc' ||
+      targetText.includes('quế') ||
+      targetText.includes('hoa cúc') ||
+      targetText.includes('gạo lứt');
+    const candIsHerbalOrWarm =
+      candText.includes('quế') ||
+      candText.includes('chuối') ||
+      candText.includes('thốt nốt') ||
+      candText.includes('cốt dừa') ||
+      candText.includes('trà mộc');
+    if (targetIsHerbal && candIsHerbalOrWarm) {
+      score += 26;
+      if (!traitLabel) traitLabel = 'thảo mộc dịu ấm';
+    }
+
+    const targetIsCoffee = targetAttr.flavorProfile === 'Cà phê';
+    if (targetIsCoffee && candidate.category === 'pastries') {
+      if (
+        candText.includes('bơ') ||
+        candText.includes('tiramisu') ||
+        candText.includes('hoa cúc') ||
+        candText.includes('cốt dừa')
+      ) {
+        score += 26;
+        if (!traitLabel) traitLabel = 'thơm béo dịu nhẹ';
+      }
+    }
+
+    // Chiều ngược lại: Bánh ngọt -> Đồ uống
+    if (target.category === 'pastries' && candidate.category === 'drinks') {
+      if (targetHasMatcha && (candHasMatcha || candAttr.flavorProfile === 'Trà nguyên bản')) {
+        score += 30;
+        if (!traitLabel) traitLabel = 'trà thanh khiết';
+      } else if (
+        (targetText.includes('bơ') ||
+          targetText.includes('cốt dừa') ||
+          targetText.includes('kem') ||
+          (target.creaminessLevel ?? 1) >= 4) &&
+        (candAttr.flavorProfile === 'Trái cây' || (candidate.sournessLevel ?? 1) >= 3)
+      ) {
+        score += 28;
+        if (!traitLabel) traitLabel = 'trái cây chua thanh';
+      } else if (candAttr.flavorProfile === 'Trà nguyên bản') {
+        score += 22;
+        if (!traitLabel) traitLabel = 'trà mộc thanh tao';
+      }
+    }
+
+    if (
+      target.category === 'tea-gifts' &&
+      (candText.includes('gốm') || candText.includes('trà cụ') || candText.includes('matcha'))
+    ) {
+      score += 24;
+      if (!traitLabel) traitLabel = 'thủ công tinh tế';
+    }
+
+    // Khớp chung mức ngọt dịu hoặc ít đường
+    if (!traitLabel && Math.abs((target.sweetnessLevel ?? targetAttr.sweetness) - (candidate.sweetnessLevel ?? candAttr.sweetness)) <= 1) {
+      score += 18;
+      traitLabel =
+        (candidate.sweetnessLevel ?? candAttr.sweetness) <= 2
+          ? 'thanh nhẹ ít ngọt'
+          : 'ngọt dịu hài hòa';
+    }
+
+    if (!traitLabel && isDirectPairing) {
+      traitLabel =
+        candidate.category === 'pastries'
+          ? 'giòn thơm dịu nhẹ'
+          : candidate.category === 'drinks'
+          ? 'thanh mát cân bằng'
+          : 'tinh tế đồng điệu';
+    }
+
+    return { score, traitLabel };
+  }
+
+  // 7. GET /api/recommend/cross-sell/:productId - Gợi ý mua kèm từ order_items (SQL JOIN + Rule-based Cold-start + Cart Exclusion)
   app.get('/api/recommend/cross-sell/:productId', async (req, res) => {
     try {
       const productId = String(req.params.productId || '').trim();
-      const limit = Math.min(6, Math.max(1, Number(req.query.limit) || 3));
+      const limit = Math.min(3, Math.max(1, Number(req.query.limit) || 3));
       const target = store.products.find((p) => p.id === productId);
       if (!target) {
         res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
         return;
       }
 
-      const activeProducts = store.products.filter(
-        (p) => !p.isOutOfStock && p.id !== productId
+      const rawExclude = String(
+        req.query.excludeIds || req.query.cartProductIds || ''
+      )
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const excludedIds = new Set<string>([productId, ...rawExclude]);
+
+      const allowedCategories = getAllowedCrossSellCategories(target.category);
+      const eligibleProducts = store.products.filter(
+        (p) =>
+          !p.isOutOfStock &&
+          !excludedIds.has(p.id) &&
+          allowedCategories.includes(p.category)
       );
+
       const pickedIds = new Set<string>();
       const results: Array<{
         product: Product;
         pairCount: number;
         isFallback: boolean;
         reason: string;
+        reasonType: 'co_occurrence' | 'flavor_match' | 'bestseller';
       }> = [];
 
-      // 7a. Truy vấn bảng order_items trong MySQL bằng prepared statement (nếu đang kết nối)
-      const mysqlPairs = await queryCrossSellProductsMysql(productId, limit);
+      // 7a. Bước 1 (Association Rules): Truy vấn SQL JOIN bảng order_items trong MySQL
+      const mysqlPairs = await queryCrossSellProductsMysql(productId, limit * 4, {
+        allowedCategories,
+        excludeIds: Array.from(excludedIds),
+      });
+      const coOccurrenceFreq = new Map<string, number>();
       for (const row of mysqlPairs) {
+        coOccurrenceFreq.set(
+          row.productId,
+          Math.max(coOccurrenceFreq.get(row.productId) || 0, row.pairCount)
+        );
+      }
+
+      // Bổ sung / đối chiếu từ đơn hàng in-memory (khi chạy offline JSON fallback hoặc đơn mới tạo)
+      for (const ord of store.orders) {
+        if (ord.status === 'cancelled') continue;
+        const pids = Array.from(new Set(ord.items.map((it) => it.productId)));
+        if (!pids.includes(productId)) continue;
+        for (const otherId of pids) {
+          if (otherId === productId || excludedIds.has(otherId)) continue;
+          const prod = eligibleProducts.find((p) => p.id === otherId);
+          if (!prod) continue;
+          coOccurrenceFreq.set(otherId, (coOccurrenceFreq.get(otherId) || 0) + 1);
+        }
+      }
+
+      const sortedCoOccurrence = Array.from(coOccurrenceFreq.entries()).sort(
+        (a, b) => b[1] - a[1]
+      );
+      for (const [otherId, freq] of sortedCoOccurrence) {
         if (results.length >= limit) break;
-        const prod = activeProducts.find((p) => p.id === row.productId);
-        if (!prod || pickedIds.has(prod.id)) continue;
+        if (pickedIds.has(otherId) || excludedIds.has(otherId)) continue;
+        const prod = eligibleProducts.find((p) => p.id === otherId);
+        if (!prod) continue;
         pickedIds.add(prod.id);
         results.push({
           product: prod,
-          pairCount: row.pairCount,
+          pairCount: freq,
           isFallback: false,
-          reason: `Thường được đặt chung (${row.pairCount} đơn)`,
+          reasonType: 'co_occurrence',
+          reason: `Khách mua ${target.name} thường mua kèm món này`,
         });
       }
 
-      // 7b. Bổ sung từ bộ nhớ đơn hàng in-memory (khi chạy offline JSON fallback hoặc dữ liệu mới)
+      // 7b. Bước 2 (Cold Start - Flavor & Attribute Matching trong danh mục bổ trợ)
       if (results.length < limit) {
-        const freqMap = new Map<string, number>();
-        for (const ord of store.orders) {
-          if (ord.status === 'cancelled') continue;
-          const pids = Array.from(new Set(ord.items.map((it) => it.productId)));
-          if (!pids.includes(productId)) continue;
-          for (const otherId of pids) {
-            if (otherId === productId) continue;
-            freqMap.set(otherId, (freqMap.get(otherId) || 0) + 1);
-          }
-        }
+        const flavorCandidates = eligibleProducts
+          .filter((cand) => !pickedIds.has(cand.id))
+          .map((cand) => ({
+            product: cand,
+            ...scoreCrossSellFlavorMatch(target, cand),
+          }))
+          .filter((item) => item.score >= 22 && item.traitLabel.length > 0)
+          .sort(
+            (a, b) =>
+              b.score - a.score ||
+              Number(Boolean(b.product.isBestSeller)) - Number(Boolean(a.product.isBestSeller)) ||
+              b.product.rating - a.product.rating ||
+              b.product.reviewCount - a.product.reviewCount
+          );
 
-        const sortedMem = Array.from(freqMap.entries()).sort((a, b) => b[1] - a[1]);
-        for (const [otherId, freq] of sortedMem) {
+        for (const item of flavorCandidates) {
           if (results.length >= limit) break;
-          if (pickedIds.has(otherId)) continue;
-          const prod = activeProducts.find((p) => p.id === otherId);
-          if (!prod) continue;
-          pickedIds.add(prod.id);
+          if (pickedIds.has(item.product.id)) continue;
+          pickedIds.add(item.product.id);
           results.push({
-            product: prod,
-            pairCount: freq,
-            isFallback: false,
-            reason: `Khách thường mua chung (${freq} lần)`,
+            product: item.product,
+            pairCount: 0,
+            isFallback: true,
+            reasonType: 'flavor_match',
+            reason: `Vị ${item.traitLabel} của món này kết hợp hoàn hảo với ${target.name}`,
           });
         }
       }
 
-      // 7c. Fallback thông minh nếu dữ liệu order_items chưa đủ:
-      // Ưu tiên pairings trực tiếp -> Trà đi kèm Bánh ngọt -> Cùng category
+      // 7c. Bước 3 (Bestseller Fallback trong danh mục hợp lệ)
       if (results.length < limit) {
-        const pairingCandidates = (target.pairings || [])
-          .map((pid) => activeProducts.find((p) => p.id === pid))
-          .filter((p): p is Product => Boolean(p));
-
-        const complementaryCategory =
-          target.category === 'drinks'
-            ? activeProducts.filter((p) => p.category === 'pastries')
-            : target.category === 'pastries'
-            ? activeProducts.filter((p) => p.category === 'drinks')
-            : [];
-
-        const sameCategory = activeProducts
-          .filter((p) => p.category === target.category)
-          .sort(
-            (a, b) =>
+        const bestsellerPool = eligibleProducts
+          .filter((cand) => !pickedIds.has(cand.id))
+          .sort((a, b) => {
+            if (target.category === 'drinks') {
+              const catDiff = Number(b.category === 'pastries') - Number(a.category === 'pastries');
+              if (catDiff !== 0) return catDiff;
+              const voucherDiff =
+                Number(a.id === 'voucher-e-gift-200k') - Number(b.id === 'voucher-e-gift-200k');
+              if (voucherDiff !== 0) return voucherDiff;
+            }
+            return (
               Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+              b.reviewCount - a.reviewCount ||
               b.rating - a.rating
-          );
+            );
+          });
 
-        const fallbackPool = [
-          ...pairingCandidates,
-          ...complementaryCategory,
-          ...sameCategory,
-          ...activeProducts,
-        ];
-
-        for (const cand of fallbackPool) {
+        for (const cand of bestsellerPool) {
           if (results.length >= limit) break;
           if (pickedIds.has(cand.id)) continue;
           pickedIds.add(cand.id);
@@ -5023,18 +5234,22 @@ async function startServer() {
             product: cand,
             pairCount: 0,
             isFallback: true,
+            reasonType: 'bestseller',
             reason:
-              cand.category === 'pastries' && target.category === 'drinks'
-                ? 'Bánh thủ công dùng kèm hoàn hảo với trà'
-                : cand.category === 'drinks' && target.category === 'pastries'
-                ? 'Thức uống cân bằng vị bánh ngọt'
-                : 'Cùng danh mục được yêu thích',
+              cand.category === 'pastries'
+                ? 'Món bánh bán chạy nhất tuần này'
+                : cand.category === 'drinks'
+                ? 'Thức uống bán chạy nhất tuần này'
+                : cand.category === 'accessories'
+                ? 'Phụ kiện được yêu thích nhất tuần này'
+                : 'Sản phẩm bán chạy nhất tuần này',
           });
         }
       }
 
       res.json({
         productId,
+        targetName: target.name,
         items: results.slice(0, limit),
       });
     } catch (err) {
@@ -5057,12 +5272,27 @@ async function startServer() {
         .map((id) => store.products.find((product) => product.id === id))
         .filter((product): product is Product => Boolean(product));
       const cartIds = new Set(cartProducts.map((product) => product.id));
+      const allCartDrinks =
+        cartProducts.length > 0 && cartProducts.every((product) => product.category === 'drinks');
+      const allCartPastries =
+        cartProducts.length > 0 && cartProducts.every((product) => product.category === 'pastries');
+      const isCategoryAllowedForCart = (candidate: Product): boolean => {
+        if (cartIds.has(candidate.id)) return false;
+        if (allCartDrinks) {
+          return candidate.category === 'pastries' || candidate.category === 'accessories';
+        }
+        if (allCartPastries) {
+          return candidate.category === 'drinks';
+        }
+        return true;
+      };
+
       const rawSlot = String(req.query.timeSlot || '');
       const validSlots: TimeSlotKey[] = ['morning', 'noon', 'afternoon', 'evening'];
       const timeSlot = validSlots.includes(rawSlot as TimeSlotKey)
         ? (rawSlot as TimeSlotKey)
         : undefined;
-      const limit = Math.min(4, Math.max(3, Number(req.query.limit) || 4));
+      const limit = Math.min(3, Math.max(2, Number(req.query.limit) || 3));
       const activeProducts = store.products.filter((product) => !product.isOutOfStock);
       const cartItems = cartProducts.map((product) => ({
         cartKey: product.id,
@@ -5086,7 +5316,7 @@ async function startServer() {
           { timeSlot }
         );
         for (const suggestion of suggestions) {
-          if (cartIds.has(suggestion.product.id)) continue;
+          if (!isCategoryAllowedForCart(suggestion.product)) continue;
           const current = scored.get(suggestion.product.id);
           if (current) {
             current.score += suggestion.score;
@@ -5110,12 +5340,15 @@ async function startServer() {
         for (const productId of orderIds) {
           if (cartIds.has(productId)) continue;
           const product = activeProducts.find((item) => item.id === productId);
-          if (!product) continue;
+          if (!product || !isCategoryAllowedForCart(product)) continue;
+          const anchorMatch = cartProducts.find((p) => anchorsInOrder.includes(p.id));
           const current = scored.get(productId) || {
             product,
             score: 0,
             pairCount: 0,
-            reason: 'Thường được mua cùng các món trong giỏ',
+            reason: anchorMatch
+              ? `Khách mua ${anchorMatch.name} thường mua kèm món này`
+              : 'Thường được mua cùng các món trong giỏ',
           };
           current.pairCount += anchorsInOrder.length;
           current.score += anchorsInOrder.length * 8;
@@ -5139,11 +5372,15 @@ async function startServer() {
         start = end;
       }
 
+      const anchorLabel = cartProducts[cartProducts.length - 1]?.name;
       res.json({
         timeSlot: timeSlot || 'current',
         items: ranked.slice(0, limit).map(({ product, reason, score, pairCount, timeBadge }) => ({
           product,
-          reason: pairCount > 0 ? `Thường mua chung · ${pairCount} lượt` : reason,
+          reason:
+            pairCount > 0 && anchorLabel
+              ? `Khách mua ${anchorLabel} thường mua kèm món này`
+              : reason,
           score,
           pairCount,
           timeBadge,

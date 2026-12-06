@@ -63,7 +63,13 @@ export const ProductCardMinimal: React.FC<ProductCardMinimalProps> = ({
       className="group bg-[#FFFDF9] rounded-2xl border border-[#D9D0C3]/80 overflow-hidden transition-all duration-300 hover:-translate-y-0.5 hover:shadow-zen flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2C4C35]"
     >
       {/* Square edge-to-edge photo */}
-      <div className="relative aspect-square w-full overflow-hidden bg-[#F4EEE3]">
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectProduct(product.id);
+        }}
+        className="relative aspect-square w-full overflow-hidden bg-[#F4EEE3] cursor-pointer"
+      >
         <SafeImage
           src={product.image}
           alt={product.name}
@@ -105,7 +111,13 @@ export const ProductCardMinimal: React.FC<ProductCardMinimalProps> = ({
         <div className="space-y-1">
           <p className="text-xs text-[#6D655B] truncate">{kickerParts.join(' · ')}</p>
 
-          <h3 className="font-display font-bold text-base sm:text-lg text-[#191310] leading-snug line-clamp-1 group-hover:text-[#2C4C35] transition-colors">
+          <h3
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectProduct(product.id);
+            }}
+            className="font-display font-bold text-base sm:text-lg text-[#191310] leading-snug line-clamp-1 group-hover:text-[#2C4C35] transition-colors cursor-pointer"
+          >
             {product.name}
           </h3>
 

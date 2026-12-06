@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Product } from '../types';
+import { CrossSellRecommendationItem, Product } from '../types';
 import { formatVnd, getProductIngredientsAndOrigin, PRODUCTS } from '../data/dauData';
 import { getCustomizationConfigForProduct } from '../data/customizationSuggestions';
 import { SafeImage } from './SafeImage';
@@ -19,6 +19,8 @@ export interface GrabFoodItemOptionsPayload {
 
 interface GrabFoodItemModalProps {
   product: Product | null;
+  products?: Product[];
+  cartProductIds?: string[];
   disableOrdering?: boolean;
   onClose: () => void;
   onAddToCart: (product: Product, options: GrabFoodItemOptionsPayload) => void;
@@ -26,14 +28,90 @@ interface GrabFoodItemModalProps {
   onOpenDetailPage?: (productId: string) => void;
 }
 
+function buildLocalCrossSellFallback(
+  target: Product,
+  catalog: Product[],
+  excludedSet: Set<string>,
+  preferredIds: string[]
+): CrossSellRecommendationItem[] {
+  const allowedCategories =
+    target.category === 'drinks'
+      ? ['pastries', 'accessories']
+      : target.category === 'pastries'
+      ? ['drinks']
+      : target.category === 'tea-gifts'
+      ? ['accessories', 'pastries']
+      : ['tea-gifts', 'pastries'];
+
+  const eligible = catalog.filter(
+    (p) =>
+      !p.isOutOfStock &&
+      p.id !== target.id &&
+      !excludedSet.has(p.id) &&
+      allowedCategories.includes(p.category)
+  );
+
+  const picked = new Set<string>();
+  const results: CrossSellRecommendationItem[] = [];
+
+  for (const id of preferredIds) {
+    if (results.length >= 3) break;
+    const match = eligible.find((p) => p.id === id);
+    if (!match || picked.has(match.id)) continue;
+    picked.add(match.id);
+    results.push({
+      product: match,
+      pairCount: 0,
+      isFallback: true,
+      reasonType: 'flavor_match',
+      reason: `Vị thanh dịu của món này kết hợp hoàn hảo với ${target.name}`,
+    });
+  }
+
+  const remaining = eligible
+    .filter((p) => !picked.has(p.id))
+    .sort((a, b) => {
+      if (target.category === 'drinks') {
+        const catDiff = Number(b.category === 'pastries') - Number(a.category === 'pastries');
+        if (catDiff !== 0) return catDiff;
+      }
+      return (
+        Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+        b.rating - a.rating
+      );
+    });
+
+  for (const cand of remaining) {
+    if (results.length >= 3) break;
+    picked.add(cand.id);
+    results.push({
+      product: cand,
+      pairCount: 0,
+      isFallback: true,
+      reasonType: 'bestseller',
+      reason:
+        cand.category === 'pastries'
+          ? 'Món bánh bán chạy nhất tuần này'
+          : cand.category === 'drinks'
+          ? 'Thức uống bán chạy nhất tuần này'
+          : 'Sản phẩm bán chạy nhất tuần này',
+    });
+  }
+
+  return results;
+}
+
 export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
   product,
+  products,
+  cartProductIds = [],
   disableOrdering = false,
   onClose,
   onAddToCart,
   onShare,
   onOpenDetailPage,
 }) => {
+  const catalog = products && products.length > 0 ? products : PRODUCTS;
   const config = useMemo(
     () => (product ? getCustomizationConfigForProduct(product) : null),
     [product]
@@ -49,6 +127,14 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
   const [selectedPairedIds, setSelectedPairedIds] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [quantity, setQuantity] = useState(1);
+  const [apiCrossSellItems, setApiCrossSellItems] = useState<CrossSellRecommendationItem[] | null>(
+    null
+  );
+
+  const excludedIdsKey = useMemo(
+    () => Array.from(new Set(cartProductIds.filter(Boolean))).sort().join(','),
+    [cartProductIds]
+  );
 
   // Reset state mỗi khi mở một sản phẩm mới dựa trên cấu hình riêng của nhóm sản phẩm đó
   useEffect(() => {
@@ -73,6 +159,42 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
   }, [product?.id, config]);
 
   useEffect(() => {
+    if (!product) {
+      setApiCrossSellItems(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    let mounted = true;
+    const params = new URLSearchParams({ limit: '3' });
+    if (excludedIdsKey) {
+      params.set('excludeIds', excludedIdsKey);
+    }
+
+    fetch(
+      `/api/recommend/cross-sell/${encodeURIComponent(product.id)}?${params.toString()}`,
+      { signal: controller.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted) return;
+        const items = Array.isArray(data?.items)
+          ? (data.items as CrossSellRecommendationItem[]).filter((item) => Boolean(item?.product))
+          : [];
+        setApiCrossSellItems(items);
+      })
+      .catch((err) => {
+        if (!mounted || err?.name === 'AbortError') return;
+        setApiCrossSellItems(null);
+      });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [product?.id, excludedIdsKey]);
+
+  useEffect(() => {
     if (!product) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -81,14 +203,24 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [product, onClose]);
 
-  const pairedProducts = useMemo(() => {
+  const pairedEntries = useMemo(() => {
     if (!config || !product) return [];
-    return config.pairedProductIds
-      .filter((id) => id !== product.id)
-      .map((id) => PRODUCTS.find((p) => p.id === id))
-      .filter((p): p is Product => Boolean(p))
-      .slice(0, 3);
-  }, [config, product]);
+    const excludedSet = new Set(cartProductIds);
+    excludedSet.add(product.id);
+
+    if (apiCrossSellItems && apiCrossSellItems.length > 0) {
+      return apiCrossSellItems
+        .filter((entry) => !excludedSet.has(entry.product.id) && !entry.product.isOutOfStock)
+        .slice(0, 3);
+    }
+
+    return buildLocalCrossSellFallback(product, catalog, excludedSet, config.pairedProductIds);
+  }, [apiCrossSellItems, cartProductIds, catalog, config, product]);
+
+  const pairedProducts = useMemo(
+    () => pairedEntries.map((entry) => entry.product),
+    [pairedEntries]
+  );
 
   const priceBreakdown = useMemo(() => {
     if (!product || !config) {
@@ -573,8 +705,8 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                   );
                 })}
 
-                {/* GỢI Ý MUA KÈM HỢP VỊ RIÊNG THEO NHÓM */}
-                {pairedProducts.length > 0 && (
+                {/* GỢI Ý MUA KÈM THÔNG MINH THEO MÓN & GIỎ HÀNG */}
+                {pairedEntries.length > 0 && (
                   <section className="px-5 py-4 space-y-3 bg-[#FBF9F5]/75">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -582,16 +714,20 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                           <span className="material-symbols-outlined text-[18px] text-[#00b14f]">
                             auto_awesome
                           </span>
-                          <span>Gợi ý dùng kèm hợp {config.groupLabel}</span>
+                          <span>
+                            {pairedEntries[0]?.product.name
+                              ? `Mua thêm ${pairedEntries[0].product.name} cho ${product.name}?`
+                              : `Gợi ý mua kèm cho ${product.name}`}
+                          </span>
                         </h3>
                         <p className="text-[11px] text-gray-500 mt-0.5">
-                          Chọn để thêm nhanh vào cùng đơn hàng
+                          Chọn để thêm nhanh vào cùng đơn hàng · Không trùng món đã có trong giỏ
                         </p>
                       </div>
                     </div>
 
                     <div className="space-y-2">
-                      {pairedProducts.map((paired) => {
+                      {pairedEntries.map(({ product: paired, reason }) => {
                         const isPicked = selectedPairedIds.includes(paired.id);
                         return (
                           <label
@@ -620,8 +756,8 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                                 <p className="text-xs sm:text-sm font-bold text-gray-900 truncate">
                                   {paired.name}
                                 </p>
-                                <p className="text-[11px] text-gray-500 truncate">
-                                  {paired.shortDesc}
+                                <p className="text-[11px] text-[#2c4c35] font-medium leading-snug line-clamp-2 mt-0.5">
+                                  {reason || paired.shortDesc}
                                 </p>
                               </div>
                             </div>

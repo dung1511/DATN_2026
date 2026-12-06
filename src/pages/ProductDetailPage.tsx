@@ -15,9 +15,28 @@ import { SafeImage } from '../components/SafeImage';
 import { ProductCard } from '../components/ProductCard';
 import { ProductShowcase } from '../components/ProductShowcase';
 
+function getProductIdFromUrl(): string | null {
+  try {
+    const pathname = window.location.pathname || '';
+    if (pathname.startsWith('/product/') || pathname.startsWith('/menu/product/')) {
+      const rawId = pathname
+        .replace(/^\/menu\/product\//, '')
+        .replace(/^\/product\//, '')
+        .split('/')[0]
+        .trim();
+      return rawId ? decodeURIComponent(rawId) : null;
+    }
+  } catch {
+    // ignore URL errors
+  }
+  return null;
+}
+
 interface ProductDetailPageProps {
+  productId?: string;
   product: Product;
   products?: Product[];
+  cartProductIds?: string[];
   allOrders?: Order[];
   algorithmSettings?: AlgorithmSettings;
   wishlistIds: string[];
@@ -61,8 +80,10 @@ interface ProductDetailPageProps {
 }
 
 export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
-  product,
+  productId,
+  product: initialProduct,
   products,
+  cartProductIds = [],
   allOrders = [],
   algorithmSettings = DEFAULT_ALGORITHM_SETTINGS,
   wishlistIds,
@@ -80,6 +101,15 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   disableOrdering = false,
 }) => {
   const catalog = products || PRODUCTS;
+  const activeProductId = productId || getProductIdFromUrl() || initialProduct.id;
+  const fallbackProduct =
+    catalog.find((p) => p.id === activeProductId || p.slug === activeProductId) || initialProduct;
+  const [fetchedProduct, setFetchedProduct] = useState<Product | null>(null);
+  const product =
+    fetchedProduct && (fetchedProduct.id === activeProductId || fetchedProduct.slug === activeProductId)
+      ? fetchedProduct
+      : fallbackProduct;
+
   const gallery = product.gallery && product.gallery.length > 0 ? product.gallery : [product.image];
   const [activeImage, setActiveImage] = useState(gallery[0]);
   const [zoomOpen, setZoomOpen] = useState(false);
@@ -104,6 +134,27 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   const [crossSellLoading, setCrossSellLoading] = useState<boolean>(true);
 
   const mainProductRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let mounted = true;
+    setFetchedProduct(null);
+
+    fetch(`/api/products/${encodeURIComponent(activeProductId)}`, {
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted || !data?.product) return;
+        setFetchedProduct(data.product as Product);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [activeProductId]);
 
   useEffect(() => {
     const newGallery = product.gallery && product.gallery.length > 0 ? product.gallery : [product.image];
@@ -253,13 +304,19 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
     .filter((p): p is Product => Boolean(p))
     .slice(0, 3);
 
-  // Gọi Backend GET /api/recommend/cross-sell/:productId (Co-occurrence trong order_items + Fallback)
+  const excludedCartKey = Array.from(new Set(cartProductIds.filter(Boolean))).sort().join(',');
+
+  // Gọi Backend GET /api/recommend/cross-sell/:productId (Co-occurrence trong order_items + Rule-based Cold-start + Cart Exclusion)
   useEffect(() => {
     const controller = new AbortController();
     let mounted = true;
     setCrossSellLoading(true);
+    const params = new URLSearchParams({ limit: '3' });
+    if (excludedCartKey) {
+      params.set('excludeIds', excludedCartKey);
+    }
 
-    fetch(`/api/recommend/cross-sell/${encodeURIComponent(product.id)}?limit=3`, {
+    fetch(`/api/recommend/cross-sell/${encodeURIComponent(product.id)}?${params.toString()}`, {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -276,7 +333,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
               product: p,
               pairCount: 0,
               isFallback: true,
-              reason: 'Phối hợp chuẩn vị cùng món chính',
+              reason: `Phối hợp chuẩn vị cùng ${product.name}`,
             }))
           );
         }
@@ -288,7 +345,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
             product: p,
             pairCount: 0,
             isFallback: true,
-            reason: 'Phối hợp chuẩn vị cùng món chính',
+            reason: `Phối hợp chuẩn vị cùng ${product.name}`,
           }))
         );
       })
@@ -300,7 +357,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
       mounted = false;
       controller.abort();
     };
-  }, [product.id, allOrders.length]);
+  }, [product.id, allOrders.length, excludedCartKey]);
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -462,8 +519,11 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                     <h3 className="font-display text-base font-bold text-espresso group-hover:text-primary transition-colors line-clamp-1">
                       {item.name}
                     </h3>
-                    <p className="text-[11px] text-terracotta font-medium mt-0.5 line-clamp-1">
-                      {pairCount > 0 ? `Đã mua chung ${pairCount} lần` : reason}
+                    <p className="text-[11px] text-terracotta font-medium mt-0.5 line-clamp-2">
+                      {reason ||
+                        (pairCount > 0
+                          ? `Khách mua ${product.name} thường mua kèm món này`
+                          : 'Gợi ý kết hợp chuẩn vị')}
                     </p>
                   </div>
 

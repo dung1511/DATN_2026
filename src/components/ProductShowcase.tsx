@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Product } from '../types';
-import { formatVnd } from '../data/dauData';
+import { formatVnd, getProductIngredientsAndOrigin } from '../data/dauData';
 import { SafeImage } from './SafeImage';
 import { DoodleInkTone, DoodleOverlay, DoodleVariant } from './DoodleOverlay';
 
@@ -106,6 +106,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
   const [expandedDesc, setExpandedDesc] = useState(false);
   const editorial = resolveProductEditorialConfig(product);
   const isDarkStage = editorial.inkTone === 'cream';
+  const ingredientsMeta = getProductIngredientsAndOrigin(product);
 
   const kickerLabel = product.subCategories?.length
     ? product.subCategories.join(' · ')
@@ -289,6 +290,22 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
               {expandedDesc ? 'Thu gọn ghi chú' : 'Đọc thêm câu chuyện hương vị →'}
             </button>
           )}
+        </div>
+
+        {/* Ingredients & Origin */}
+        <div className="rounded-2xl bg-[#F4EEE3]/75 border border-[#E6DFD3] p-4 space-y-2 text-xs text-[#463F38] leading-relaxed">
+          <div>
+            <span className="font-semibold text-[#2C4C35] uppercase tracking-wider text-[11px]">
+              Thành phần:{' '}
+            </span>
+            <span>{ingredientsMeta.ingredients}</span>
+          </div>
+          <div>
+            <span className="font-semibold text-[#2C4C35] uppercase tracking-wider text-[11px]">
+              Nguồn gốc:{' '}
+            </span>
+            <span>{ingredientsMeta.origin}</span>
+          </div>
         </div>
 
         {/* Sensory Tasting Matrix */}

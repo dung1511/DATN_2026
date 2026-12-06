@@ -111,23 +111,62 @@ function getInitialMenuRouteFromUrl(): {
   route: ScreenRoute;
   category: 'all' | ProductCategory;
   activityOrderId: string | null;
+  productId: string | null;
 } {
   try {
     const pathname = window.location.pathname || '/';
     const params = new URLSearchParams(window.location.search);
+    if (pathname.startsWith('/product/') || pathname.startsWith('/menu/product/')) {
+      const rawId = pathname
+        .replace(/^\/menu\/product\//, '')
+        .replace(/^\/product\//, '')
+        .split('/')[0]
+        .trim();
+      const decodedProductId = rawId ? decodeURIComponent(rawId) : null;
+      return {
+        route: 'product',
+        category: 'all',
+        activityOrderId: null,
+        productId: decodedProductId,
+      };
+    }
     if (pathname.startsWith('/staff')) {
-      return { route: 'staff', category: 'all', activityOrderId: null };
+      return { route: 'staff', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/admin')) {
+      return { route: 'admin', category: 'all', activityOrderId: null, productId: null };
     }
     if (pathname.startsWith('/swipe')) {
-      return { route: 'swipe', category: 'all', activityOrderId: null };
+      return { route: 'swipe', category: 'all', activityOrderId: null, productId: null };
     }
     if (pathname.startsWith('/for-you')) {
-      return { route: 'for-you', category: 'all', activityOrderId: null };
+      return { route: 'for-you', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/about')) {
+      return { route: 'about', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/contact')) {
+      return { route: 'contact', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/cart')) {
+      return { route: 'cart', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/auth')) {
+      return { route: 'auth', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/account/orders')) {
+      return { route: 'account-orders', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/account/addresses')) {
+      return { route: 'account-addresses', category: 'all', activityOrderId: null, productId: null };
+    }
+    if (pathname.startsWith('/account')) {
+      return { route: 'account-profile', category: 'all', activityOrderId: null, productId: null };
     }
     if (pathname.startsWith('/activity')) {
       const rest = pathname.replace(/^\/activity\/?/, '').trim();
       const decoded = rest ? decodeURIComponent(rest) : null;
-      return { route: 'activity', category: 'all', activityOrderId: decoded };
+      return { route: 'activity', category: 'all', activityOrderId: decoded, productId: null };
     }
     const cat = params.get('category');
     const isValidCat =
@@ -137,12 +176,13 @@ function getInitialMenuRouteFromUrl(): {
         route: 'menu',
         category: isValidCat ? cat : 'all',
         activityOrderId: null,
+        productId: null,
       };
     }
   } catch {
     // ignore URL parsing errors
   }
-  return { route: 'home', category: 'all', activityOrderId: null };
+  return { route: 'home', category: 'all', activityOrderId: null, productId: null };
 }
 
 export default function App() {
@@ -159,7 +199,9 @@ export default function App() {
       return null;
     }
   });
-  const [selectedProductId, setSelectedProductId] = useState<string>('tra-dao-cam-sa');
+  const [selectedProductId, setSelectedProductId] = useState<string>(
+    initialMenuNav.productId || 'tra-dao-cam-sa'
+  );
 
   const [guestSessionId] = useState<string>(() => getOrCreateGuestSessionId());
   const [showOnboardingQuiz, setShowOnboardingQuiz] = useState(false);
@@ -627,6 +669,34 @@ export default function App() {
     [user.isSignedIn, user.id, guestSessionId]
   );
 
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = getInitialMenuRouteFromUrl();
+      setCustomizingProduct(null);
+      setRoute(parsed.route);
+      setMenuCategory(parsed.category);
+      if (parsed.productId) {
+        setSelectedProductId(parsed.productId);
+      }
+      if (parsed.activityOrderId !== undefined) {
+        setActivityOrderId(parsed.activityOrderId);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const syncHistoryUrl = useCallback((nextUrl: string) => {
+    try {
+      const current = `${window.location.pathname}${window.location.search}`;
+      if (current !== nextUrl) {
+        window.history.pushState(null, '', nextUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
   const navigate = useCallback(
     (nextRoute: ScreenRoute) => {
       const requiresAuth =
@@ -640,59 +710,43 @@ export default function App() {
       setRoute(resolvedRoute);
       if (resolvedRoute === 'menu') {
         setMenuCategory('all');
-        try {
-          window.history.replaceState(null, '', '/menu');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/menu');
       } else if (resolvedRoute === 'staff') {
-        try {
-          window.history.replaceState(null, '', '/staff');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/staff');
+      } else if (resolvedRoute === 'admin') {
+        syncHistoryUrl('/admin');
       } else if (resolvedRoute === 'activity') {
         const targetId = user.isSignedIn ? activityOrderId || orders[0]?.id || null : null;
         if (targetId && !activityOrderId) {
           setActivityOrderId(targetId);
         }
-        try {
-          window.history.replaceState(
-            null,
-            '',
-            targetId ? `/activity/${encodeURIComponent(targetId)}` : '/activity'
-          );
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl(targetId ? `/activity/${encodeURIComponent(targetId)}` : '/activity');
       } else if (resolvedRoute === 'swipe') {
-        try {
-          window.history.replaceState(null, '', '/swipe');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/swipe');
       } else if (resolvedRoute === 'for-you') {
-        try {
-          window.history.replaceState(null, '', '/for-you');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/for-you');
+      } else if (resolvedRoute === 'about') {
+        syncHistoryUrl('/about');
+      } else if (resolvedRoute === 'contact') {
+        syncHistoryUrl('/contact');
+      } else if (resolvedRoute === 'cart') {
+        syncHistoryUrl('/cart');
+      } else if (resolvedRoute === 'account-profile') {
+        syncHistoryUrl('/account/profile');
+      } else if (resolvedRoute === 'account-orders') {
+        syncHistoryUrl('/account/orders');
+      } else if (resolvedRoute === 'account-addresses') {
+        syncHistoryUrl('/account/addresses');
+      } else if (resolvedRoute === 'product') {
+        syncHistoryUrl(`/product/${encodeURIComponent(selectedProductId)}`);
       } else if (resolvedRoute === 'auth') {
-        try {
-          window.history.replaceState(null, '', '/auth');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/auth');
       } else if (resolvedRoute === 'home') {
-        try {
-          window.history.replaceState(null, '', '/');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [activityOrderId, orders, user.isSignedIn]
+    [activityOrderId, orders, selectedProductId, syncHistoryUrl, user.isSignedIn]
   );
 
   const handleNavigateActivity = useCallback(
@@ -700,58 +754,42 @@ export default function App() {
       if (!user.isSignedIn) {
         setActivityOrderId(null);
         setRoute('auth');
-        try {
-          window.history.replaceState(null, '', '/auth');
-        } catch {
-          // ignore
-        }
+        syncHistoryUrl('/auth');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
       setActivityOrderId(orderId);
       setRoute('activity');
-      try {
-        window.history.replaceState(null, '', `/activity/${encodeURIComponent(orderId)}`);
-      } catch {
-        // ignore
-      }
+      syncHistoryUrl(`/activity/${encodeURIComponent(orderId)}`);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [user.isSignedIn]
+    [syncHistoryUrl, user.isSignedIn]
   );
 
-  const handleNavigateMenuCategory = useCallback((cat: 'all' | ProductCategory) => {
-    setMenuCategory(cat);
-    setRoute('menu');
-    try {
+  const handleNavigateMenuCategory = useCallback(
+    (cat: 'all' | ProductCategory) => {
+      setMenuCategory(cat);
+      setRoute('menu');
       const nextUrl = cat === 'all' ? '/menu' : `/menu?category=${cat}`;
-      window.history.replaceState(null, '', nextUrl);
-    } catch {
-      // ignore
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
-
-  const handleSelectProduct = useCallback(
-    (productId: string) => {
-      const found = products.find((p) => p.id === productId);
-      if (found) {
-        setCustomizingProduct(found);
-      } else {
-        setSelectedProductId(productId);
-        setRoute('product');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
+      syncHistoryUrl(nextUrl);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [products]
+    [syncHistoryUrl]
   );
 
-  const handleOpenProductDetailPage = useCallback((productId: string) => {
-    setCustomizingProduct(null);
-    setSelectedProductId(productId);
-    setRoute('product');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  const handleOpenProductDetailPage = useCallback(
+    (productId: string) => {
+      setCustomizingProduct(null);
+      setSelectedProductId(productId);
+      setRoute('product');
+      syncHistoryUrl(`/product/${encodeURIComponent(productId)}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [syncHistoryUrl]
+  );
+
+  // Hành động Xem chi tiết (View Details): luôn điều hướng sang /product/:id, KHÔNG mở Modal Quick Add
+  const handleSelectProduct = handleOpenProductDetailPage;
 
   const openSideCartForProduct = useCallback((addedProduct: Product, note?: string) => {
     setLastAddedProduct(addedProduct);
@@ -2324,8 +2362,10 @@ export default function App() {
 
         {route === 'product' && (
           <ProductDetailPage
+            productId={selectedProductId}
             product={activeProduct}
             products={products}
+            cartProductIds={cart.map((item) => item.productId)}
             allOrders={allStoreOrders}
             algorithmSettings={algorithmSettings}
             wishlistIds={wishlistIds}
@@ -2502,6 +2542,8 @@ export default function App() {
 
       <GrabFoodItemModal
         product={customizingProduct}
+        products={products}
+        cartProductIds={cart.map((item) => item.productId)}
         disableOrdering={isAccountSuspended}
         onClose={() => setCustomizingProduct(null)}
         onAddToCart={handleAddFromGrabFoodModal}

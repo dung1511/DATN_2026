@@ -292,6 +292,21 @@ export function getCrossSellSuggestions(
   for (const candidate of allProducts) {
     if (candidate.isOutOfStock) continue;
     if (anchorProduct && candidate.id === anchorProduct.id) continue;
+    if (inCartIds.has(candidate.id)) continue;
+
+    // Ràng buộc danh mục: Đồ uống -> chỉ gợi ý Bánh ngọt / Phụ kiện; Bánh ngọt -> ưu tiên Đồ uống
+    if (anchorProduct) {
+      if (
+        anchorProduct.category === 'drinks' &&
+        candidate.category !== 'pastries' &&
+        candidate.category !== 'accessories'
+      ) {
+        continue;
+      }
+      if (anchorProduct.category === 'pastries' && candidate.category !== 'drinks') {
+        continue;
+      }
+    }
 
     let score = 0;
     let reason = '';
@@ -364,10 +379,13 @@ export function getCrossSellSuggestions(
 
       // Bổ trợ chéo danh mục (Trà <-> Bánh, Trà khô <-> Phụ kiện)
       if (anchorProduct.category === 'drinks' && candidate.category === 'pastries') {
-        score += 18;
+        score += 24;
         if (!reason) reason = 'Bánh thủ công dùng kèm thức uống';
+      } else if (anchorProduct.category === 'drinks' && candidate.category === 'accessories') {
+        score += 8;
+        if (!reason) reason = 'Phụ kiện thưởng trà tiện lợi';
       } else if (anchorProduct.category === 'pastries' && candidate.category === 'drinks') {
-        score += 22;
+        score += 24;
         if (!reason) reason = getTimeBasedReason(candidate, timeCtx, true).reason;
       } else if (anchorProduct.category === 'tea-gifts' && candidate.category === 'accessories') {
         score += 14;
@@ -394,12 +412,8 @@ export function getCrossSellSuggestions(
       }
     }
 
-    // 3. Ưu tiên món chưa có trong giỏ hàng & món Best-seller
-    if (!inCartIds.has(candidate.id)) {
-      score += 14;
-    } else {
-      score -= 18;
-    }
+    // 3. Ưu tiên món Best-seller & mới lên kệ (chỉ tính các món chưa có trong giỏ)
+    score += 14;
 
     if (candidate.isBestSeller) score += 4;
     if (candidate.isNewArrival) score += 2;
