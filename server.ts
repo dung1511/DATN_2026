@@ -881,8 +881,8 @@ export function getTimeContext(referenceDate = new Date()): TimeContextInfo {
   }
   return {
     period: 'night',
-    greeting: 'Chào buổi tối! Nhẹ nhàng trước khi ngủ',
-    title: 'Nhẹ nhàng trước khi ngủ',
+    greeting: 'Chào buổi tối! Thư thái cùng hương trà mộc',
+    title: 'Thư thái cùng hương trà mộc',
     subtitle: 'Ưu tiên trà thảo mộc, sữa hạt êm dịu và đồ uống ít hoặc không caffeine.',
     suggestTags: ['caffeine <= 2', 'không caffeine', 'thảo mộc'],
     hour,

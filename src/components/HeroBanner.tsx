@@ -54,16 +54,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         {/* Quiet Contextual Kicker */}
         <div className="mb-4 sm:mb-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] sm:text-xs uppercase tracking-[0.26em] text-[#e6c69f] font-semibold">
           <span>CÀ PHÊ &amp; TRÀ THỦ CÔNG</span>
-          {!loadingTimeContext && timeContext?.greeting && (
-            <>
-              <span aria-hidden="true" className="text-white/35">
-                ·
-              </span>
-              <span className="normal-case tracking-normal font-editorial italic text-sm sm:text-base text-[#f3e7d5] font-normal">
-                {timeContext.greeting}
-              </span>
-            </>
-          )}
+          <span aria-hidden="true" className="text-white/35">
+            ·
+          </span>
+          <span className="normal-case tracking-normal font-editorial italic text-sm sm:text-base text-[#f3e7d5] font-normal">
+            Thuần vị thiên nhiên trong từng tách trà
+          </span>
         </div>
 
         {/* Display Serif Headline */}
