@@ -4,7 +4,6 @@ import express, { NextFunction, Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer as createViteServer } from 'vite';
 import {
   ABAlgorithmType,
   ABDailyTrendPoint,
@@ -85,6 +84,7 @@ import {
   markNotificationReadMysql,
   mergeGuestInteractionsMysql,
   queryABTestingStatsMysql,
+  queryCrossSellFallbackMysql,
   queryCrossSellProductsMysql,
   queryRecentlyViewedMysql,
   querySwipeInteractedIdsMysql,
@@ -1143,13 +1143,47 @@ async function startServer() {
     void insertInteractionMysql(ev);
   };
 
+  const allowedCorsOrigins = String(process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestOrigin = String(req.headers.origin || '').trim();
+    const allowAll = allowedCorsOrigins.length === 0 || allowedCorsOrigins.includes('*');
+
+    if (allowAll) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin || '*');
+    } else if (requestOrigin && allowedCorsOrigins.includes(requestOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', requestOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
+
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Requested-With, x-staff-passcode, x-admin-passcode'
+    );
+    if (requestOrigin) {
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '5mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       service: 'dau-recommendation-api',
-      storage: getMysqlStatus() ? 'mysql:datn' : 'json_fallback',
+      storage: getMysqlStatus()
+        ? `mysql:${process.env.DB_NAME || 'datn'}`
+        : 'json_fallback',
     });
   });
 
@@ -5096,29 +5130,43 @@ async function startServer() {
     return { score, traitLabel };
   }
 
-  // 7. GET /api/recommend/cross-sell/:productId - Gợi ý mua kèm từ order_items (SQL JOIN + Rule-based Cold-start + Cart Exclusion)
+  // 7. GET /api/recommend/cross-sell/:productId - Gợi ý mua kèm từ order_items (SQL JOIN + Fallback tuyệt đối + Cart Exclusion)
   app.get('/api/recommend/cross-sell/:productId', async (req, res) => {
     try {
       const productId = String(req.params.productId || '').trim();
       const limit = Math.min(3, Math.max(1, Number(req.query.limit) || 3));
-      const target = store.products.find((p) => p.id === productId);
+      const target = store.products.find(
+        (p) => p.id === productId || p.slug === productId
+      );
+
+      const rawExcludeParam = req.query.excludeIds ?? req.query.cartProductIds ?? '';
+      const rawExcludeList = Array.isArray(rawExcludeParam)
+        ? rawExcludeParam.flatMap((v) => String(v).split(','))
+        : String(rawExcludeParam).split(',');
+      const excludeIds = Array.from(
+        new Set(rawExcludeList.map((id) => id.trim()).filter(Boolean))
+      );
+
+      console.log('[Cross-Sell API] Incoming request:', {
+        productId,
+        excludeIds,
+        limit,
+        foundTarget: target ? `${target.name} (${target.category})` : null,
+      });
+
       if (!target) {
         res.status(404).json({ error: 'Không tìm thấy sản phẩm' });
         return;
       }
 
-      const rawExclude = String(
-        req.query.excludeIds || req.query.cartProductIds || ''
-      )
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean);
-      const excludedIds = new Set<string>([productId, ...rawExclude]);
+      const excludedIds = new Set<string>([target.id, ...excludeIds]);
+      const isProductInStock = (p: Product): boolean =>
+        !p.isOutOfStock && (typeof p.stockQuantity !== 'number' || p.stockQuantity > 0);
 
       const allowedCategories = getAllowedCrossSellCategories(target.category);
       const eligibleProducts = store.products.filter(
         (p) =>
-          !p.isOutOfStock &&
+          isProductInStock(p) &&
           !excludedIds.has(p.id) &&
           allowedCategories.includes(p.category)
       );
@@ -5133,9 +5181,9 @@ async function startServer() {
       }> = [];
 
       // 7a. Bước 1 (Association Rules): Truy vấn SQL JOIN bảng order_items trong MySQL
-      const mysqlPairs = await queryCrossSellProductsMysql(productId, limit * 4, {
+      const mysqlPairs = await queryCrossSellProductsMysql(target.id, limit * 4, {
         allowedCategories,
-        excludeIds: Array.from(excludedIds),
+        excludeIds,
       });
       const coOccurrenceFreq = new Map<string, number>();
       for (const row of mysqlPairs) {
@@ -5149,9 +5197,9 @@ async function startServer() {
       for (const ord of store.orders) {
         if (ord.status === 'cancelled') continue;
         const pids = Array.from(new Set(ord.items.map((it) => it.productId)));
-        if (!pids.includes(productId)) continue;
+        if (!pids.includes(target.id)) continue;
         for (const otherId of pids) {
-          if (otherId === productId || excludedIds.has(otherId)) continue;
+          if (otherId === target.id || excludedIds.has(otherId)) continue;
           const prod = eligibleProducts.find((p) => p.id === otherId);
           if (!prod) continue;
           coOccurrenceFreq.set(otherId, (coOccurrenceFreq.get(otherId) || 0) + 1);
@@ -5174,6 +5222,33 @@ async function startServer() {
           reasonType: 'co_occurrence',
           reason: `Khách mua ${target.name} thường mua kèm món này`,
         });
+      }
+
+      // Nếu MySQL đang kết nối và kết quả mua chung chưa đủ -> truy vấn SQL fallback (danh mục bổ trợ / bestseller)
+      if (results.length < limit) {
+        const mysqlFallback = await queryCrossSellFallbackMysql(target.id, limit * 2, {
+          allowedCategories,
+          excludeIds,
+        });
+        for (const row of mysqlFallback) {
+          if (results.length >= limit) break;
+          if (pickedIds.has(row.productId) || excludedIds.has(row.productId)) continue;
+          const prod = eligibleProducts.find((p) => p.id === row.productId);
+          if (!prod) continue;
+          const match = scoreCrossSellFlavorMatch(target, prod);
+          pickedIds.add(prod.id);
+          results.push({
+            product: prod,
+            pairCount: 0,
+            isFallback: true,
+            reasonType: match.traitLabel ? 'flavor_match' : 'bestseller',
+            reason: match.traitLabel
+              ? `Vị ${match.traitLabel} của món này kết hợp hoàn hảo với ${target.name}`
+              : prod.category === 'pastries'
+              ? 'Món bánh bán chạy nhất tuần này'
+              : 'Sản phẩm bán chạy nhất tuần này',
+          });
+        }
       }
 
       // 7b. Bước 2 (Cold Start - Flavor & Attribute Matching trong danh mục bổ trợ)
@@ -5247,12 +5322,84 @@ async function startServer() {
         }
       }
 
+      // 7d. Bước 4 (Fallback tuyệt đối - Đảm bảo API KHÔNG BAO GIỜ trả về mảng rỗng)
+      if (results.length === 0) {
+        const globalFallbackPool = store.products
+          .filter(
+            (p) =>
+              p.id !== target.id &&
+              !excludedIds.has(p.id) &&
+              isProductInStock(p) &&
+              (target.category !== 'drinks' || p.category !== 'drinks')
+          )
+          .sort(
+            (a, b) =>
+              Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+              b.reviewCount - a.reviewCount ||
+              b.rating - a.rating
+          );
+
+        const secondaryPool =
+          globalFallbackPool.length > 0
+            ? globalFallbackPool
+            : store.products
+                .filter((p) => p.id !== target.id && !excludedIds.has(p.id) && isProductInStock(p))
+                .sort(
+                  (a, b) =>
+                    Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+                    b.rating - a.rating
+                );
+
+        const lastResortPool =
+          secondaryPool.length > 0
+            ? secondaryPool
+            : store.products
+                .filter((p) => p.id !== target.id && isProductInStock(p))
+                .sort(
+                  (a, b) =>
+                    Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+                    b.rating - a.rating
+                );
+
+        for (const cand of lastResortPool) {
+          if (results.length >= limit) break;
+          if (pickedIds.has(cand.id)) continue;
+          pickedIds.add(cand.id);
+          results.push({
+            product: cand,
+            pairCount: 0,
+            isFallback: true,
+            reasonType: 'bestseller',
+            reason:
+              cand.category === 'pastries'
+                ? 'Món bánh bán chạy nhất tuần này'
+                : 'Sản phẩm bán chạy được yêu thích nhất tuần này',
+          });
+        }
+      }
+
+      const finalItems = results.slice(0, limit);
+      console.log('[Cross-Sell API] Returning items:', {
+        productId: target.id,
+        excludeIds,
+        coOccurrenceMatches: sortedCoOccurrence.length,
+        returnedCount: finalItems.length,
+        items: finalItems.map((it) => ({
+          id: it.product.id,
+          name: it.product.name,
+          category: it.product.category,
+          reasonType: it.reasonType,
+          reason: it.reason,
+        })),
+      });
+
       res.json({
-        productId,
+        productId: target.id,
         targetName: target.name,
-        items: results.slice(0, limit),
+        items: finalItems,
       });
     } catch (err) {
+      console.error('[Cross-Sell API] Error:', err);
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Lỗi máy chủ khi tải gợi ý mua kèm.',
       });
@@ -5370,6 +5517,38 @@ async function startServer() {
           [ranked[i], ranked[swapIndex]] = [ranked[swapIndex], ranked[i]];
         }
         start = end;
+      }
+
+      if (ranked.length === 0) {
+        const fallbackCandidates = activeProducts
+          .filter((p) => !cartIds.has(p.id) && isCategoryAllowedForCart(p))
+          .sort(
+            (a, b) =>
+              Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+              b.rating - a.rating
+          );
+        const finalFallback =
+          fallbackCandidates.length > 0
+            ? fallbackCandidates
+            : activeProducts
+                .filter((p) => !cartIds.has(p.id))
+                .sort(
+                  (a, b) =>
+                    Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+                    b.rating - a.rating
+                );
+        for (const p of finalFallback.slice(0, limit)) {
+          ranked.push({
+            product: p,
+            score: 10,
+            pairCount: 0,
+            reason:
+              p.category === 'pastries'
+                ? 'Món bánh bán chạy nhất tuần này'
+                : 'Sản phẩm bán chạy được yêu thích nhất tuần này',
+            timeBadge: 'Bestseller',
+          });
+        }
       }
 
       const anchorLabel = cartProducts[cartProducts.length - 1]?.name;
@@ -5922,6 +6101,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -5936,7 +6116,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DAU Tea server listening on http://localhost:${PORT}`);
+    console.log(`DAU Tea server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

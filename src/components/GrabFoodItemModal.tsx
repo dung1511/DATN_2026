@@ -98,6 +98,30 @@ function buildLocalCrossSellFallback(
     });
   }
 
+  // Fallback tuyệt đối nếu danh mục bổ trợ bị loại trừ hết
+  if (results.length === 0) {
+    const anyAvailable = catalog
+      .filter((p) => !p.isOutOfStock && p.id !== target.id && !excludedSet.has(p.id))
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+          b.rating - a.rating
+      )
+      .slice(0, 3);
+    for (const cand of anyAvailable) {
+      results.push({
+        product: cand,
+        pairCount: 0,
+        isFallback: true,
+        reasonType: 'bestseller',
+        reason:
+          cand.category === 'pastries'
+            ? 'Món bánh bán chạy nhất tuần này'
+            : 'Sản phẩm bán chạy được yêu thích nhất tuần này',
+      });
+    }
+  }
+
   return results;
 }
 
@@ -178,10 +202,17 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!mounted) return;
-        const items = Array.isArray(data?.items)
-          ? (data.items as CrossSellRecommendationItem[]).filter((item) => Boolean(item?.product))
+        const rawList = Array.isArray(data?.items)
+          ? data.items
+          : Array.isArray(data?.recommendations)
+          ? data.recommendations
+          : Array.isArray(data)
+          ? data
           : [];
-        setApiCrossSellItems(items);
+        const items = (rawList as CrossSellRecommendationItem[]).filter((item) =>
+          Boolean(item?.product)
+        );
+        setApiCrossSellItems(items.length > 0 ? items : null);
       })
       .catch((err) => {
         if (!mounted || err?.name === 'AbortError') return;
@@ -203,23 +234,24 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [product, onClose]);
 
-  const pairedEntries = useMemo(() => {
+  const crossSellProducts = useMemo(() => {
     if (!config || !product) return [];
     const excludedSet = new Set(cartProductIds);
     excludedSet.add(product.id);
 
     if (apiCrossSellItems && apiCrossSellItems.length > 0) {
-      return apiCrossSellItems
+      const filtered = apiCrossSellItems
         .filter((entry) => !excludedSet.has(entry.product.id) && !entry.product.isOutOfStock)
         .slice(0, 3);
+      if (filtered.length > 0) return filtered;
     }
 
     return buildLocalCrossSellFallback(product, catalog, excludedSet, config.pairedProductIds);
   }, [apiCrossSellItems, cartProductIds, catalog, config, product]);
 
   const pairedProducts = useMemo(
-    () => pairedEntries.map((entry) => entry.product),
-    [pairedEntries]
+    () => crossSellProducts.map((entry) => entry.product),
+    [crossSellProducts]
   );
 
   const priceBreakdown = useMemo(() => {
@@ -706,7 +738,7 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                 })}
 
                 {/* GỢI Ý MUA KÈM THÔNG MINH THEO MÓN & GIỎ HÀNG */}
-                {pairedEntries.length > 0 && (
+                {crossSellProducts.length > 0 && (
                   <section className="px-5 py-4 space-y-3 bg-[#FBF9F5]/75">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -715,8 +747,8 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                             auto_awesome
                           </span>
                           <span>
-                            {pairedEntries[0]?.product.name
-                              ? `Mua thêm ${pairedEntries[0].product.name} cho ${product.name}?`
+                            {crossSellProducts[0]?.product.name
+                              ? `Mua thêm ${crossSellProducts[0].product.name} cho ${product.name}?`
                               : `Gợi ý mua kèm cho ${product.name}`}
                           </span>
                         </h3>
@@ -727,7 +759,7 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                      {pairedEntries.map(({ product: paired, reason }) => {
+                      {crossSellProducts.map(({ product: paired, reason }) => {
                         const isPicked = selectedPairedIds.includes(paired.id);
                         return (
                           <label

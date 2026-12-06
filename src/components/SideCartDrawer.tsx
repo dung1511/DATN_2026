@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CartItem, Product } from '../types';
+import { CartItem, CrossSellRecommendationItem, Product } from '../types';
 import { formatVnd, FREESHIP_THRESHOLD, PRODUCTS } from '../data/dauData';
 import {
   getCrossSellSuggestions,
@@ -46,6 +46,9 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
   const [justQuickAddedIds, setJustQuickAddedIds] = useState<Record<string, boolean>>({});
   const [timeSlotMode, setTimeSlotMode] = useState<'auto' | TimeSlotKey>('auto');
   const [isAnalyzingSuggestions, setIsAnalyzingSuggestions] = useState<boolean>(false);
+  const [apiCrossSellProducts, setApiCrossSellProducts] = useState<
+    Array<{ product: Product; reason: string; timeBadge?: string }>
+  >([]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,19 +65,6 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
       setTimeSlotMode('auto');
     }
   }, [lastAddedProduct?.id, open]);
-
-  // Trạng thái đang tải (skeleton) khi phân tích khung giờ thực & sản phẩm vừa thêm
-  useEffect(() => {
-    if (!open) {
-      setIsAnalyzingSuggestions(false);
-      return;
-    }
-    setIsAnalyzingSuggestions(true);
-    const timer = window.setTimeout(() => {
-      setIsAnalyzingSuggestions(false);
-    }, 420);
-    return () => window.clearTimeout(timer);
-  }, [open, lastAddedProduct?.id, timeSlotMode]);
 
   const totalQuantity = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
@@ -109,13 +99,117 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
     return null;
   }, [lastAddedProduct, cart, catalogProducts]);
 
-  const crossSellSuggestions = useMemo(
-    () =>
-      getCrossSellSuggestions(anchorProduct, cart, catalogProducts, 3, {
-        timeSlot: resolvedSlot,
-      }),
-    [anchorProduct, cart, catalogProducts, resolvedSlot]
+  const excludeIdsKey = useMemo(
+    () => Array.from(new Set(cart.map((c) => c.productId).filter(Boolean))).sort().join(','),
+    [cart]
   );
+
+  // Gọi API /api/recommend/cross-sell/:productId ngay khi mở SideCartDrawer hoặc sau khi thêm món vào giỏ
+  useEffect(() => {
+    if (!open) {
+      setIsAnalyzingSuggestions(false);
+      return;
+    }
+
+    if (!anchorProduct || timeSlotMode !== 'auto') {
+      setApiCrossSellProducts([]);
+      setIsAnalyzingSuggestions(true);
+      const timer = window.setTimeout(() => {
+        setIsAnalyzingSuggestions(false);
+      }, 280);
+      return () => window.clearTimeout(timer);
+    }
+
+    const controller = new AbortController();
+    let mounted = true;
+    setIsAnalyzingSuggestions(true);
+
+    const params = new URLSearchParams({ limit: '3' });
+    if (excludeIdsKey) {
+      params.set('excludeIds', excludeIdsKey);
+    }
+
+    fetch(
+      `/api/recommend/cross-sell/${encodeURIComponent(anchorProduct.id)}?${params.toString()}`,
+      { signal: controller.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!mounted) return;
+        const rawItems = Array.isArray(data?.items)
+          ? (data.items as CrossSellRecommendationItem[])
+          : Array.isArray(data)
+          ? (data as CrossSellRecommendationItem[])
+          : [];
+        const mapped = rawItems
+          .filter((item) => Boolean(item?.product))
+          .map((item) => ({
+            product: item.product,
+            reason:
+              item.reason ||
+              (item.pairCount > 0
+                ? `Khách mua ${anchorProduct.name} thường mua kèm món này`
+                : `Kết hợp hoàn hảo với ${anchorProduct.name}`),
+            timeBadge:
+              item.reasonType === 'co_occurrence'
+                ? 'Mua chung nhiều'
+                : item.reasonType === 'flavor_match'
+                ? 'Hợp vị'
+                : 'Bestseller',
+          }))
+          .slice(0, 3);
+        setApiCrossSellProducts(mapped);
+      })
+      .catch((err) => {
+        if (!mounted || err?.name === 'AbortError') return;
+        setApiCrossSellProducts([]);
+      })
+      .finally(() => {
+        if (mounted) setIsAnalyzingSuggestions(false);
+      });
+
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [open, anchorProduct?.id, excludeIdsKey, timeSlotMode]);
+
+  const crossSellProducts = useMemo(() => {
+    if (timeSlotMode === 'auto' && anchorProduct && apiCrossSellProducts.length > 0) {
+      return apiCrossSellProducts;
+    }
+
+    const localSuggestions = getCrossSellSuggestions(
+      anchorProduct,
+      cart,
+      catalogProducts,
+      3,
+      { timeSlot: resolvedSlot }
+    );
+    if (localSuggestions.length > 0) {
+      return localSuggestions;
+    }
+
+    // Fallback tuyệt đối ở frontend để không bao giờ trống danh sách gợi ý
+    const inCartIds = new Set(cart.map((c) => c.productId));
+    if (anchorProduct) inCartIds.add(anchorProduct.id);
+    return catalogProducts
+      .filter((p) => !p.isOutOfStock && !inCartIds.has(p.id))
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.isBestSeller)) - Number(Boolean(a.isBestSeller)) ||
+          b.rating - a.rating
+      )
+      .slice(0, 3)
+      .map((p) => ({
+        product: p,
+        reason:
+          p.category === 'pastries'
+            ? 'Món bánh bán chạy nhất tuần này'
+            : 'Sản phẩm bán chạy được yêu thích nhất tuần này',
+        timeBadge: 'Bestseller',
+      }));
+  }, [anchorProduct, apiCrossSellProducts, cart, catalogProducts, resolvedSlot, timeSlotMode]);
 
   const handleQuickAddSuggested = (product: Product) => {
     onQuickAddCrossSell(product);
@@ -230,8 +324,8 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                 </div>
               </div>
 
-              {/* PHẦN GIỮA: Gợi ý mua kèm cá nhân hóa theo khung giờ (Cross-sell) */}
-              {(isAnalyzingSuggestions || crossSellSuggestions.length > 0) && (
+              {/* PHẦN GIỮA: Gợi ý mua kèm cá nhân hóa theo món vừa thêm (Cross-sell API) */}
+              {(isAnalyzingSuggestions || crossSellProducts.length > 0) && (
                 <div className="space-y-3 pt-1">
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -249,13 +343,15 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                           <h3 className="font-display text-sm font-bold text-espresso leading-snug">
                             {isAnalyzingSuggestions
                               ? 'Đang phân tích gợi ý phù hợp...'
+                              : anchorProduct && crossSellProducts[0]?.product?.name
+                              ? `Mua thêm ${crossSellProducts[0].product.name} cho ${anchorProduct.name}?`
                               : timeContext.headline}
                           </h3>
                           <p className="text-[11px] text-on-surface-variant leading-snug mt-0.5">
                             {isAnalyzingSuggestions
-                              ? `Đối chiếu khung giờ ${timeContext.label.toLowerCase()} & món trong giỏ`
+                              ? `Đối chiếu món vừa thêm & giỏ hàng hiện tại`
                               : anchorProduct
-                              ? `Hợp kèm ${anchorProduct.name} · ${timeContext.timeRangeLabel}`
+                              ? `Gợi ý dùng kèm ${anchorProduct.name} · Không trùng món trong giỏ`
                               : timeContext.subtitle}
                           </p>
                         </div>
@@ -334,7 +430,7 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      {crossSellSuggestions.map(({ product, reason, timeBadge }) => {
+                      {crossSellProducts.map(({ product, reason, timeBadge }) => {
                         const isJustAdded = Boolean(justQuickAddedIds[product.id]);
                         return (
                           <div

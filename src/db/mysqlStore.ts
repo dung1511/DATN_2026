@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
-import mysql, { Pool, RowDataPacket } from 'mysql2/promise';
+import fs from 'node:fs';
+import path from 'node:path';
+import mysql, { Pool, PoolOptions, RowDataPacket } from 'mysql2/promise';
 import {
   ABAlgorithmType,
   ABTestingConfig,
@@ -71,18 +73,122 @@ export function hashPassword(rawPassword: string): string {
   return `${salt}:${derived}`;
 }
 
-function getDbConfig() {
+function normalizeCaPem(rawValue: string): string | null {
+  let current = rawValue.trim();
+  if (!current) return null;
+
+  if (current.includes('BEGIN CERTIFICATE')) {
+    return current.replace(/\\n/g, '\n');
+  }
+
+  // Hỗ trợ tự động giải mã 1 lớp hoặc 2 lớp base64 (trường hợp paste chuỗi base64 bị encode 2 lần)
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const compact = current.replace(/\s+/g, '');
+    if (!compact || !/^[A-Za-z0-9+/=]+$/.test(compact)) {
+      break;
+    }
+    const decoded = Buffer.from(compact, 'base64').toString('utf8').trim();
+    if (decoded.includes('BEGIN CERTIFICATE')) {
+      return decoded.replace(/\\n/g, '\n');
+    }
+    current = decoded;
+  }
+
+  return null;
+}
+
+function resolveDbSslConfig(host: string): PoolOptions['ssl'] | undefined {
+  const explicitSsl = String(process.env.DB_SSL || '').trim().toLowerCase();
+  const sslCaPath = String(process.env.DB_SSL_CA || '').trim();
+  const sslCaBase64 = String(process.env.DB_SSL_CA_BASE64 || '').trim();
+  const isLocalHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+
+  const shouldEnableSsl =
+    explicitSsl === 'true' ||
+    explicitSsl === '1' ||
+    Boolean(sslCaPath) ||
+    Boolean(sslCaBase64) ||
+    (!isLocalHost && explicitSsl !== 'false' && explicitSsl !== '0');
+
+  if (!shouldEnableSsl) {
+    return undefined;
+  }
+
+  if (sslCaPath) {
+    const inlineCa = normalizeCaPem(sslCaPath);
+    if (inlineCa) {
+      return {
+        ca: inlineCa,
+        minVersion: 'TLSv1.2',
+        rejectUnauthorized: true,
+      };
+    }
+
+    const resolvedPath = path.isAbsolute(sslCaPath)
+      ? sslCaPath
+      : path.resolve(process.cwd(), sslCaPath);
+    if (fs.existsSync(resolvedPath)) {
+      return {
+        ca: fs.readFileSync(resolvedPath, 'utf8'),
+        minVersion: 'TLSv1.2',
+        rejectUnauthorized: true,
+      };
+    }
+    console.warn(
+      `[MySQL] Không tìm thấy file SSL CA tại "${resolvedPath}".`
+    );
+  }
+
+  if (sslCaBase64) {
+    const decodedCa = normalizeCaPem(sslCaBase64);
+    if (decodedCa) {
+      return {
+        ca: decodedCa,
+        minVersion: 'TLSv1.2',
+        rejectUnauthorized: true,
+      };
+    }
+    console.warn(
+      '[MySQL] DB_SSL_CA_BASE64 không đúng định dạng PEM/Base64 hợp lệ.'
+    );
+  }
+
+  // Fallback: Production giữ verify TLS mặc định (Node root CAs / Render OS trust store); Dev cho phép rejectUnauthorized: false nếu thiếu file CA
+  if (process.env.NODE_ENV === 'production') {
+    return {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+    };
+  }
+
+  console.warn(
+    '[MySQL] Đang dùng SSL fallback (rejectUnauthorized: false) cho môi trường dev do chưa có file DB_SSL_CA.'
+  );
   return {
-    host: process.env.DB_HOST || '127.0.0.1',
-    port: Number(process.env.DB_PORT) || 3306,
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: false,
+  };
+}
+
+export function getDbConfig(): PoolOptions {
+  const host = process.env.DB_HOST || '127.0.0.1';
+  const port = Number(process.env.DB_PORT) || 3306;
+  const ssl = resolveDbSslConfig(host);
+
+  return {
+    host,
+    port,
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD ?? '',
     database: process.env.DB_NAME || 'datn',
     waitForConnections: true,
-    connectionLimit: 10,
+    connectionLimit: Math.max(2, Number(process.env.DB_CONNECTION_LIMIT) || 10),
     queueLimit: 0,
-    connectTimeout: 2000,
+    connectTimeout: Math.max(3000, Number(process.env.DB_CONNECT_TIMEOUT) || 15000),
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     charset: 'utf8mb4',
+    ...(ssl ? { ssl } : {}),
   };
 }
 
@@ -614,8 +720,9 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
 }
 
 export async function initMysqlStore(seed: MysqlInitSeed): Promise<MysqlLoadedState> {
+  const dbConfig = getDbConfig();
   try {
-    const nextPool = mysql.createPool(getDbConfig());
+    const nextPool = mysql.createPool(dbConfig);
     await nextPool.query('SELECT 1');
     await ensureSchema(nextPool);
     await seedIfEmpty(nextPool, seed);
@@ -625,8 +732,8 @@ export async function initMysqlStore(seed: MysqlInitSeed): Promise<MysqlLoadedSt
 
     const loaded = await loadStateFromMysql(seed);
     console.log(
-      `[MySQL:datn] Kết nối thành công (${process.env.DB_HOST || '127.0.0.1'}:${
-        Number(process.env.DB_PORT) || 3306
+      `[MySQL:${dbConfig.database}] Kết nối thành công (${dbConfig.host}:${dbConfig.port}${
+        dbConfig.ssl ? ', SSL' : ''
       }) — ${loaded.products?.length ?? 0} sản phẩm, ${loaded.orders?.length ?? 0} đơn hàng, ${
         loaded.interactions?.length ?? 0
       } interactions.`
@@ -637,7 +744,7 @@ export async function initMysqlStore(seed: MysqlInitSeed): Promise<MysqlLoadedSt
     pool = null;
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(
-      `[MySQL:datn] Không thể kết nối XAMPP MySQL (${msg}). Hệ thống dùng JSON Fallback Store để vận hành liên tục.`
+      `[MySQL:${dbConfig.database}] Không thể kết nối MySQL/TiDB (${dbConfig.host}:${dbConfig.port}: ${msg}). Hệ thống dùng JSON Fallback Store để vận hành liên tục.`
     );
     return { connected: false };
   }
@@ -1538,8 +1645,8 @@ export async function queryCrossSellProductsMysql(
   if (!pool || !isMysqlConnected) return [];
   const safeLimit = Math.min(20, Math.max(1, Math.floor(Number(limit) || 3)));
   const allowedCategories = (options?.allowedCategories || []).filter(Boolean);
-  const excludeIds = Array.from(
-    new Set([productId, ...(options?.excludeIds || []).filter(Boolean)])
+  const extraExcludeIds = Array.from(
+    new Set((options?.excludeIds || []).filter((id) => Boolean(id) && id !== productId))
   );
 
   try {
@@ -1550,9 +1657,9 @@ export async function queryCrossSellProductsMysql(
     ];
     const params: Array<string | number> = [productId];
 
-    if (excludeIds.length > 0) {
-      whereClauses.push(`oi2.product_id NOT IN (${excludeIds.map(() => '?').join(', ')})`);
-      params.push(...excludeIds);
+    if (extraExcludeIds.length > 0) {
+      whereClauses.push(`oi2.product_id NOT IN (${extraExcludeIds.map(() => '?').join(', ')})`);
+      params.push(...extraExcludeIds);
     }
 
     if (allowedCategories.length > 0) {
@@ -1583,6 +1690,83 @@ export async function queryCrossSellProductsMysql(
   } catch (err) {
     console.warn(
       '[MySQL] queryCrossSellProductsMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export async function queryCrossSellFallbackMysql(
+  productId: string,
+  limit = 3,
+  options?: { allowedCategories?: string[]; excludeIds?: string[] }
+): Promise<Array<{ productId: string; category: string; isBestSeller: boolean }>> {
+  if (!pool || !isMysqlConnected) return [];
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(Number(limit) || 3)));
+  const allowedCategories = (options?.allowedCategories || []).filter(Boolean);
+  const allExcludeIds = Array.from(
+    new Set([productId, ...(options?.excludeIds || []).filter(Boolean)])
+  );
+
+  try {
+    const whereClauses: string[] = ['`is_out_of_stock` = 0'];
+    const params: Array<string | number> = [];
+
+    if (allExcludeIds.length > 0) {
+      whereClauses.push(`\`id\` NOT IN (${allExcludeIds.map(() => '?').join(', ')})`);
+      params.push(...allExcludeIds);
+    }
+
+    if (allowedCategories.length > 0) {
+      whereClauses.push(`\`category\` IN (${allowedCategories.map(() => '?').join(', ')})`);
+      params.push(...allowedCategories);
+    }
+
+    params.push(safeLimit);
+
+    const [categoryRows] = await pool.query<RowDataPacket[]>(
+      `SELECT \`id\` AS productId, \`category\`, \`is_best_seller\` AS isBestSeller
+       FROM \`products\`
+       WHERE ${whereClauses.join(' AND ')}
+       ORDER BY \`is_best_seller\` DESC, \`id\` ASC
+       LIMIT ?`,
+      params
+    );
+
+    if (categoryRows.length > 0) {
+      return categoryRows.map((r) => ({
+        productId: String(r.productId),
+        category: String(r.category || ''),
+        isBestSeller: Boolean(r.isBestSeller),
+      }));
+    }
+
+    // Fallback sang Bestseller bất kỳ nếu danh mục bổ trợ hết hàng / bị loại trừ hết
+    const bestWhere: string[] = ['`is_out_of_stock` = 0', '`is_best_seller` = 1'];
+    const bestParams: Array<string | number> = [];
+    if (allExcludeIds.length > 0) {
+      bestWhere.push(`\`id\` NOT IN (${allExcludeIds.map(() => '?').join(', ')})`);
+      bestParams.push(...allExcludeIds);
+    }
+    bestParams.push(safeLimit);
+
+    const [bestRows] = await pool.query<RowDataPacket[]>(
+      `SELECT \`id\` AS productId, \`category\`, \`is_best_seller\` AS isBestSeller
+       FROM \`products\`
+       WHERE ${bestWhere.join(' AND ')}
+       ORDER BY \`id\` ASC
+       LIMIT ?`,
+      bestParams
+    );
+
+    return bestRows.map((r) => ({
+      productId: String(r.productId),
+      category: String(r.category || ''),
+      isBestSeller: Boolean(r.isBestSeller),
+    }));
+  } catch (err) {
+    console.warn(
+      '[MySQL] queryCrossSellFallbackMysql failed:',
       err instanceof Error ? err.message : err
     );
     return [];

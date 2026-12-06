@@ -946,7 +946,6 @@ export default function App() {
       });
 
       setCustomizingProduct(null);
-      setSideCartOpen(false);
       trackInteraction(product.id, 'add_to_cart', 'menu', false);
       if (options.pairedProducts && options.pairedProducts.length > 0) {
         options.pairedProducts.forEach((paired) => {
@@ -954,13 +953,22 @@ export default function App() {
         });
       }
       const pairedCount = options.pairedProducts?.length || 0;
+      const summary = [options.size, options.ice, options.sugar]
+        .filter(Boolean)
+        .join(' · ');
+      openSideCartForProduct(
+        product,
+        summary
+          ? `${summary} · ${options.unitPrice.toLocaleString('vi-VN')}đ`
+          : `${options.unitPrice.toLocaleString('vi-VN')}đ`
+      );
       setSnackbarMessage(
         pairedCount > 0
           ? `Đã thêm ${product.name} và ${pairedCount} món kèm vào giỏ hàng!`
           : `Đã thêm ${product.name} vào giỏ hàng!`
       );
     },
-    [isAccountSuspended, trackInteraction]
+    [isAccountSuspended, openSideCartForProduct, trackInteraction]
   );
 
   const handleQuickAdd = useCallback(
