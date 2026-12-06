@@ -16,6 +16,7 @@ export interface MenuCategoryPosterProps {
   theme: PosterTheme;
   doodleVariant: DoodleVariant;
   productCount: number;
+  disableOrdering?: boolean;
   onSelectCategory: (category: ProductCategory) => void;
   onInspectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
@@ -120,6 +121,7 @@ export const MenuCategoryPoster: React.FC<MenuCategoryPosterProps> = ({
   theme,
   doodleVariant,
   productCount,
+  disableOrdering = false,
   onSelectCategory,
   onInspectProduct,
   onQuickAdd,
@@ -254,18 +256,20 @@ export const MenuCategoryPoster: React.FC<MenuCategoryPosterProps> = ({
                       </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickAdd(item);
-                      }}
-                      aria-label={`Thêm nhanh ${item.name}`}
-                      title={`Thêm ${item.name} vào giỏ`}
-                      className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${t.quickAddBtn}`}
-                    >
-                      <span className="material-symbols-outlined text-[18px]">add</span>
-                    </button>
+                    {!disableOrdering && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onQuickAdd(item);
+                        }}
+                        aria-label={`Thêm nhanh ${item.name}`}
+                        title={`Thêm ${item.name} vào giỏ`}
+                        className={`w-9 h-9 rounded-full border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${t.quickAddBtn}`}
+                      >
+                        <span className="material-symbols-outlined text-[18px]">add</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

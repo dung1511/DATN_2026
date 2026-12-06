@@ -19,6 +19,7 @@ import { TrendingSection } from '../components/for-you/TrendingSection';
 interface ForYouPageProps {
   user: UserProfile;
   guestSessionId: string;
+  disableOrdering?: boolean;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
   onUpdateTastePreferences?: (
@@ -42,11 +43,12 @@ const DEFAULT_TASTE_PREFS: TastePreferences = {
   milkType: 'none',
 };
 
-const PAGE_LIMIT = 10;
+const PAGE_LIMIT = 14;
 
 export const ForYouPage: React.FC<ForYouPageProps> = ({
   user,
   guestSessionId,
+  disableOrdering = false,
   onSelectProduct,
   onQuickAdd,
   onUpdateTastePreferences,
@@ -54,6 +56,9 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
   onOpenAuth,
   onTrackInteraction,
 }) => {
+  const isOrderingDisabled = Boolean(
+    disableOrdering || (user.isSignedIn && user.accountStatus === 'suspended')
+  );
   const [tastePrefs, setTastePrefs] = useState<TastePreferences>(
     user.tastePreferences || DEFAULT_TASTE_PREFS
   );
@@ -97,8 +102,15 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
     [user.isSignedIn, user.id, guestSessionId]
   );
 
+  const priorityFieldRef = useRef<keyof TastePreferences | undefined>(undefined);
+
   const fetchForYouRecommendations = useCallback(
-    async (offset = 0, append = false, prefsOverride?: TastePreferences) => {
+    async (
+      offset = 0,
+      append = false,
+      prefsOverride?: TastePreferences,
+      priorityField?: keyof TastePreferences
+    ) => {
       const seq = ++fetchSeqRef.current;
       if (append) {
         setForYouLoadingMore(true);
@@ -114,6 +126,10 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
         };
         if (prefsOverride) {
           extra.prefs = JSON.stringify(prefsOverride);
+        }
+        const resolvedPriority = priorityField || priorityFieldRef.current;
+        if (resolvedPriority) {
+          extra.priority = resolvedPriority;
         }
         const query = buildActorParams(extra);
         const res = await fetch(`/api/recommend/for-you?${query}`);
@@ -183,7 +199,8 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
   }, [fetchForYouRecommendations, fetchRecentlyViewed, fetchTrending]);
 
   const handleDebouncedPrefsChange = useCallback(
-    async (nextPrefs: TastePreferences) => {
+    async (nextPrefs: TastePreferences, changedField?: keyof TastePreferences) => {
+      priorityFieldRef.current = changedField;
       setTastePrefs(nextPrefs);
       setIsSyncingPrefs(true);
       try {
@@ -201,7 +218,7 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
             }),
           });
         }
-        await fetchForYouRecommendations(0, false, nextPrefs);
+        await fetchForYouRecommendations(0, false, nextPrefs, changedField);
       } finally {
         setIsSyncingPrefs(false);
       }
@@ -308,6 +325,7 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
           loadingMore={forYouLoadingMore}
           error={forYouError}
           hasMore={forYouHasMore}
+          disableOrdering={isOrderingDisabled}
           onRetry={() => void fetchForYouRecommendations(0, false)}
           onLoadMore={() => void fetchForYouRecommendations(forYouItems.length, true)}
           onSelectProduct={(pid) => handleSelectWithTracking(pid, true)}
@@ -318,6 +336,7 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
         <RecentlyViewed
           items={recentItems}
           loading={recentLoading}
+          disableOrdering={isOrderingDisabled}
           onSelectProduct={(pid) => handleSelectWithTracking(pid, false)}
           onQuickAdd={(prod) => handleQuickAddWithTracking(prod, false)}
           onBrowseMenu={() => onNavigate('menu')}
@@ -327,6 +346,7 @@ export const ForYouPage: React.FC<ForYouPageProps> = ({
         <TrendingSection
           items={trendingItems}
           loading={trendingLoading}
+          disableOrdering={isOrderingDisabled}
           onSelectProduct={(pid) => handleSelectWithTracking(pid, true)}
           onQuickAdd={(prod) => handleQuickAddWithTracking(prod, true)}
         />

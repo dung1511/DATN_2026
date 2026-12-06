@@ -57,6 +57,7 @@ interface ProductDetailPageProps {
     extraProducts: Product[]
   ) => void;
   userName: string;
+  disableOrdering?: boolean;
 }
 
 export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
@@ -76,6 +77,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
   onTrackInteraction,
   onAddCrossSellBundle,
   userName,
+  disableOrdering = false,
 }) => {
   const catalog = products || PRODUCTS;
   const gallery = product.gallery && product.gallery.length > 0 ? product.gallery : [product.image];
@@ -354,6 +356,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
           quantity={quantity}
           onChangeQuantity={setQuantity}
           unitPrice={unitPrice}
+          disableOrdering={disableOrdering}
           onAddToCart={(goToCart) =>
             onAddToCart(
               product,
@@ -468,17 +471,19 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                     <span className="font-mono-num text-sm font-bold text-espresso">
                       {formatVnd(item.basePrice)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onTrackInteraction?.(item.id, 'add_to_cart', 'detail', true);
-                        onQuickAdd(item);
-                      }}
-                      className="min-h-[36px] px-3 py-1.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      + Thêm vào giỏ
-                    </button>
+                    {!disableOrdering && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTrackInteraction?.(item.id, 'add_to_cart', 'detail', true);
+                          onQuickAdd(item);
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        + Thêm vào giỏ
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>
@@ -624,6 +629,7 @@ export const ProductDetailPage: React.FC<ProductDetailPageProps> = ({
                 dynamicTag={res.dynamicTag}
                 matchPercent={res.matchPercent}
                 reasonLine={res.reasonLine}
+                disableOrdering={disableOrdering}
                 onSelectProduct={(pid) => {
                   onTrackInteraction?.(pid, 'click', 'detail', true);
                   onSelectProduct(pid);

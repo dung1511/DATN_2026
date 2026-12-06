@@ -9,6 +9,7 @@ interface SmartRecommendationCarouselProps {
   subtitle?: string;
   items: MenuRecommendationItem[];
   loading?: boolean;
+  disableOrdering?: boolean;
   badgeMode: 'bestseller' | 'match';
   actionLabel?: string;
   onActionClick?: () => void;
@@ -23,6 +24,7 @@ export const SmartRecommendationCarousel: React.FC<SmartRecommendationCarouselPr
   subtitle,
   items,
   loading = false,
+  disableOrdering = false,
   badgeMode,
   actionLabel,
   onActionClick,
@@ -155,6 +157,7 @@ export const SmartRecommendationCarousel: React.FC<SmartRecommendationCarouselPr
                 product={item.product}
                 badgeLabel={resolveBadgeLabel(item)}
                 reasonLine={item.reasonLine}
+                disableOrdering={disableOrdering}
                 onSelectProduct={handleCardSelect}
                 onQuickAdd={handleCardQuickAdd}
               />

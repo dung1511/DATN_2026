@@ -22,6 +22,7 @@ export interface ProductShowcaseProps {
   quantity: number;
   onChangeQuantity: (nextQty: number) => void;
   unitPrice: number;
+  disableOrdering?: boolean;
   onAddToCart: (goToCart: boolean) => void;
 }
 
@@ -99,6 +100,7 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
   quantity,
   onChangeQuantity,
   unitPrice,
+  disableOrdering = false,
   onAddToCart,
 }) => {
   const [expandedDesc, setExpandedDesc] = useState(false);
@@ -404,50 +406,58 @@ export const ProductShowcase: React.FC<ProductShowcaseProps> = ({
         )}
 
         {/* Minimalist Quantity & Thin-Bordered CTA Buttons */}
-        <div className="pt-4 border-t border-[#E6DFD3] space-y-3">
-          <div className="flex items-stretch gap-3">
-            <div className="inline-flex items-center border border-[#191310]/30 bg-transparent px-1">
+        {disableOrdering ? (
+          <div className="pt-4 border-t border-[#E6DFD3]">
+            <div className="rounded-xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-xs font-semibold text-[#912018]">
+              Tài khoản của bạn đang bị khóa chức năng đặt hàng. Vui lòng liên hệ hotline 1900 6868.
+            </div>
+          </div>
+        ) : (
+          <div className="pt-4 border-t border-[#E6DFD3] space-y-3">
+            <div className="flex items-stretch gap-3">
+              <div className="inline-flex items-center border border-[#191310]/30 bg-transparent px-1">
+                <button
+                  type="button"
+                  onClick={() => onChangeQuantity(Math.max(1, quantity - 1))}
+                  aria-label="Giảm số lượng"
+                  className="w-9 h-10 flex items-center justify-center text-[#191310] hover:text-[#2C4C35] cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[17px]">remove</span>
+                </button>
+                <span className="font-mono-num w-8 text-center font-semibold text-sm text-[#191310]">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeQuantity(quantity + 1)}
+                  aria-label="Tăng số lượng"
+                  className="w-9 h-10 flex items-center justify-center text-[#191310] hover:text-[#2C4C35] cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[17px]">add</span>
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => onChangeQuantity(Math.max(1, quantity - 1))}
-                aria-label="Giảm số lượng"
-                className="w-9 h-10 flex items-center justify-center text-[#191310] hover:text-[#2C4C35] cursor-pointer"
+                onClick={() => onAddToCart(false)}
+                className="flex-1 py-3 px-5 border border-[#191310] bg-transparent text-[#191310] hover:bg-[#191310] hover:text-[#FAF6EE] text-sm font-semibold tracking-wide transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
               >
-                <span className="material-symbols-outlined text-[17px]">remove</span>
-              </button>
-              <span className="font-mono-num w-8 text-center font-semibold text-sm text-[#191310]">
-                {quantity}
-              </span>
-              <button
-                type="button"
-                onClick={() => onChangeQuantity(quantity + 1)}
-                aria-label="Tăng số lượng"
-                className="w-9 h-10 flex items-center justify-center text-[#191310] hover:text-[#2C4C35] cursor-pointer"
-              >
-                <span className="material-symbols-outlined text-[17px]">add</span>
+                <span>Thêm vào giỏ hàng</span>
+                <span className="font-mono-num text-xs opacity-80">
+                  · {formatVnd(unitPrice * quantity)}
+                </span>
               </button>
             </div>
 
             <button
               type="button"
-              onClick={() => onAddToCart(false)}
-              className="flex-1 py-3 px-5 border border-[#191310] bg-transparent text-[#191310] hover:bg-[#191310] hover:text-[#FAF6EE] text-sm font-semibold tracking-wide transition-colors flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+              onClick={() => onAddToCart(true)}
+              className="w-full py-3 px-5 bg-[#2C4C35] text-[#FAF6EE] hover:bg-[#1B2F21] text-sm font-semibold tracking-wide transition-colors cursor-pointer"
             >
-              <span>Thêm vào giỏ hàng</span>
-              <span className="font-mono-num text-xs opacity-80">
-                · {formatVnd(unitPrice * quantity)}
-              </span>
+              Mua ngay &amp; Thanh toán
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => onAddToCart(true)}
-            className="w-full py-3 px-5 bg-[#2C4C35] text-[#FAF6EE] hover:bg-[#1B2F21] text-sm font-semibold tracking-wide transition-colors cursor-pointer"
-          >
-            Mua ngay &amp; Thanh toán
-          </button>
-        </div>
+        )}
       </div>
     </div>
   );

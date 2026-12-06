@@ -10,6 +10,7 @@ interface ProductGridProps {
   loadingMore?: boolean;
   error: string | null;
   hasMore: boolean;
+  disableOrdering?: boolean;
   onRetry: () => void;
   onLoadMore: () => void;
   onSelectProduct: (productId: string) => void;
@@ -23,6 +24,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
   loadingMore = false,
   error,
   hasMore,
+  disableOrdering = false,
   onRetry,
   onLoadMore,
   onSelectProduct,
@@ -101,6 +103,7 @@ export const ProductGrid: React.FC<ProductGridProps> = ({
                 product={item.product}
                 matchPercent={item.matchPercent}
                 reasons={item.reasons}
+                disableOrdering={disableOrdering}
                 onSelectProduct={onSelectProduct}
                 onQuickAdd={onQuickAdd}
               />

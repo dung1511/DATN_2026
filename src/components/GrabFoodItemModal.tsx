@@ -19,6 +19,7 @@ export interface GrabFoodItemOptionsPayload {
 
 interface GrabFoodItemModalProps {
   product: Product | null;
+  disableOrdering?: boolean;
   onClose: () => void;
   onAddToCart: (product: Product, options: GrabFoodItemOptionsPayload) => void;
   onShare: (product: Product) => void;
@@ -27,6 +28,7 @@ interface GrabFoodItemModalProps {
 
 export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
   product,
+  disableOrdering = false,
   onClose,
   onAddToCart,
   onShare,
@@ -654,40 +656,46 @@ export const GrabFoodItemModal: React.FC<GrabFoodItemModalProps> = ({
             </div>
 
             {/* BOTTOM BAR Cố định dưới cùng */}
-            <div className="px-4 sm:px-5 py-3.5 border-t border-gray-200 bg-white flex items-center gap-3 shadow-[0_-6px_20px_rgba(0,0,0,0.06)]">
-              <div className="inline-flex items-center rounded-xl border border-gray-200 bg-[#FBF9F5] px-1 py-1 shrink-0">
+            {disableOrdering ? (
+              <div className="px-4 sm:px-5 py-3.5 border-t border-gray-200 bg-[#FDECEC] text-[#912018] text-xs font-semibold text-center shadow-[0_-6px_20px_rgba(0,0,0,0.06)]">
+                Tài khoản của bạn đang bị khóa chức năng đặt hàng. Vui lòng liên hệ hotline 1900 6868.
+              </div>
+            ) : (
+              <div className="px-4 sm:px-5 py-3.5 border-t border-gray-200 bg-white flex items-center gap-3 shadow-[0_-6px_20px_rgba(0,0,0,0.06)]">
+                <div className="inline-flex items-center rounded-xl border border-gray-200 bg-[#FBF9F5] px-1 py-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    disabled={quantity <= 1}
+                    className="w-9 h-9 rounded-lg flex items-center justify-center text-gray-700 hover:bg-white disabled:opacity-35 transition-colors cursor-pointer"
+                    aria-label="Giảm số lượng"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">remove</span>
+                  </button>
+                  <span className="font-mono-num w-8 text-center text-sm font-bold text-gray-900">
+                    {quantity}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuantity((q) => q + 1)}
+                    className="w-9 h-9 rounded-lg flex items-center justify-center text-[#00b14f] hover:bg-white transition-colors cursor-pointer"
+                    aria-label="Tăng số lượng"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">add</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  disabled={quantity <= 1}
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-gray-700 hover:bg-white disabled:opacity-35 transition-colors cursor-pointer"
-                  aria-label="Giảm số lượng"
+                  onClick={handleConfirm}
+                  className="flex-1 py-3.5 px-4 rounded-xl bg-[#00b14f] hover:bg-[#009944] active:scale-[0.99] text-white font-bold text-sm sm:text-base transition-all shadow-sm cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <span className="material-symbols-outlined text-[18px]">remove</span>
-                </button>
-                <span className="font-mono-num w-8 text-center text-sm font-bold text-gray-900">
-                  {quantity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => q + 1)}
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-[#00b14f] hover:bg-white transition-colors cursor-pointer"
-                  aria-label="Tăng số lượng"
-                >
-                  <span className="material-symbols-outlined text-[18px]">add</span>
+                  <span className="font-mono-num">
+                    Thêm vào giỏ hàng - {formatVnd(priceBreakdown.grandTotal)}
+                  </span>
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={handleConfirm}
-                className="flex-1 py-3.5 px-4 rounded-xl bg-[#00b14f] hover:bg-[#009944] active:scale-[0.99] text-white font-bold text-sm sm:text-base transition-all shadow-sm cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <span className="font-mono-num">
-                  Thêm vào giỏ hàng - {formatVnd(priceBreakdown.grandTotal)}
-                </span>
-              </button>
-            </div>
+            )}
           </motion.div>
         </div>
       )}

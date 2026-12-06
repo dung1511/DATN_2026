@@ -8,11 +8,12 @@ import {
 } from '../utils/orderStatus';
 
 interface StaffOrderCardProps {
-  order: Order;
+  order: Order & { violationReported?: boolean };
   now?: number;
   isUpdating?: boolean;
   onAdvanceStatus: (orderId: string, nextStatus: OrderStatus) => void;
   onRequestCancel: (order: Order) => void;
+  onReportViolation?: (order: Order) => void;
 }
 
 export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
@@ -21,11 +22,15 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
   isUpdating = false,
   onAdvanceStatus,
   onRequestCancel,
+  onReportViolation,
 }) => {
   const shortOrderCode = order.id.replace(/^#/, '').slice(-6);
   const statusMeta = ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
   const nextAction = STAFF_NEXT_ACTION_MAP[order.status];
   const isTerminal = isTerminalOrderStatus(order.status);
+  const canReportViolation =
+    (order.status === 'cancelled' || order.status === 'arrived') &&
+    Boolean(onReportViolation);
   const stageStartedAt = [...(order.timeline || [])]
     .reverse()
     .find((entry) => entry.status === order.status && !entry.systemAlert)?.time;
@@ -37,7 +42,7 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
   return (
     <article className={`bg-white border rounded-2xl p-5 flex flex-col justify-between gap-4 transition-shadow hover:shadow-sm ${
       order.isDelayed
-        ? 'border-[#D92D20] ring-2 ring-[#FEE4E2] animate-pulse'
+        ? 'border-[#D92D20] ring-2 ring-[#FEE4E2]'
         : 'border-[#E4DDD0]'
     }`}>
       <div className="space-y-3.5">
@@ -58,7 +63,7 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
           </span>
         </div>
 
-        {elapsedMinutes !== null && (
+        {elapsedMinutes !== null && !isTerminal && (
           <div className={`rounded-xl border px-3 py-2 text-xs font-bold ${
             order.isDelayed
               ? 'border-[#F5B5B0] bg-[#FDECEC] text-[#B42318]'
@@ -66,6 +71,12 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
           }`}>
             {order.isDelayed ? 'ĐANG TRỄ · ' : ''}
             Đã ở trạng thái này {elapsedMinutes} phút
+          </div>
+        )}
+
+        {order.cancelReason && (
+          <div className="rounded-xl border border-[#F5B5B0] bg-[#FDECEC] px-3 py-2 text-xs text-[#B42318]">
+            <strong>Lý do hủy:</strong> {order.cancelReason}
           </div>
         )}
 
@@ -154,6 +165,29 @@ export const StaffOrderCard: React.FC<StaffOrderCardProps> = ({
             >
               ❌ Hủy đơn
             </button>
+          </div>
+        )}
+
+        {canReportViolation && (
+          <div>
+            {order.violationReported ? (
+              <div className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E4DDD0] bg-[#FAF7F2] text-xs font-semibold text-on-surface-variant flex items-center justify-center gap-1.5">
+                <span className="material-symbols-outlined text-[16px] text-[#2C4C35]">
+                  verified_user
+                </span>
+                <span>Đã báo cáo vi phạm cho đơn này</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={() => onReportViolation?.(order)}
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#F5C57B] bg-[#FFF8EB] hover:bg-[#FEECC8] text-[#8A5100] text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <span className="material-symbols-outlined text-[16px]">flag</span>
+                <span>Báo cáo vi phạm</span>
+              </button>
+            )}
           </div>
         )}
       </div>

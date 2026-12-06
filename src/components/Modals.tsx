@@ -246,6 +246,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
  * ============================================================================ */
 interface OrderDetailModalProps {
   order: Order | null;
+  disableOrdering?: boolean;
   onClose: () => void;
   onReorder: (order: Order) => void;
   onDownloadReceipt: (order: Order) => void;
@@ -253,6 +254,7 @@ interface OrderDetailModalProps {
 
 export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   order,
+  disableOrdering = false,
   onClose,
   onReorder,
   onDownloadReceipt,
@@ -394,17 +396,19 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               <span className="material-symbols-outlined text-[18px]">receipt</span>
               <span>Tải hóa đơn VAT điện tử</span>
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                onReorder(order);
-                onClose();
-              }}
-              className="flex-1 py-3 px-4 rounded-full bg-primary text-on-primary text-sm font-semibold hover:bg-on-primary-container transition-colors flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <span className="material-symbols-outlined text-[18px]">replay</span>
-              <span>Mua lại đơn này</span>
-            </button>
+            {!disableOrdering && (
+              <button
+                type="button"
+                onClick={() => {
+                  onReorder(order);
+                  onClose();
+                }}
+                className="flex-1 py-3 px-4 rounded-full bg-primary text-on-primary text-sm font-semibold hover:bg-on-primary-container transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-[18px]">replay</span>
+                <span>Mua lại đơn này</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScreenRoute } from '../types';
+import { ManagedCustomerRecord, ScreenRoute } from '../types';
 import { DAU_LOGO_URL } from '../data/dauData';
 import {
   ADMIN_CREDENTIALS,
@@ -15,6 +15,8 @@ interface AuthPageProps {
     name?: string;
     isNewRegistration?: boolean;
     provider?: 'phone' | 'google' | 'facebook';
+    serverUser?: ManagedCustomerRecord;
+    accountWarning?: string | null;
   }) => void;
   onStaffAuthSuccess?: (
     staffUser: { id: string; name: string; phone: string; role: 'staff' | 'admin' },
@@ -44,6 +46,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [needsStaffSetup, setNeedsStaffSetup] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<{
     fullName?: string;
@@ -55,10 +58,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setMode(nextMode);
     setNeedsStaffSetup(false);
     setErrors({});
+    setAuthError(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setAuthError(null);
     const nextErrors: { fullName?: string; phone?: string; password?: string } = {};
     const normalizedPhone = normalizePhone(phone);
 
@@ -162,13 +167,74 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       }
     }
 
-    onLoginSuccess({
-      phone: normalizedPhone,
-      password,
-      name: mode === 'register' ? fullName.trim() : undefined,
-      isNewRegistration: mode === 'register',
-      provider: 'phone',
-    });
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: normalizedPhone,
+          name: mode === 'register' ? fullName.trim() : undefined,
+          isNewRegistration: mode === 'register',
+          provider: 'phone',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(
+          data?.error ||
+            'Không thể đăng nhập lúc này. Vui lòng kiểm tra thông tin hoặc liên hệ hotline DAU.'
+        );
+        return;
+      }
+
+      onLoginSuccess({
+        phone: normalizedPhone,
+        password,
+        name: mode === 'register' ? fullName.trim() : undefined,
+        isNewRegistration: mode === 'register',
+        provider: 'phone',
+        serverUser: data?.user,
+        accountWarning: data?.accountWarning ?? null,
+      });
+    } catch {
+      setAuthError('Không thể kết nối máy chủ để kiểm tra tài khoản. Vui lòng thử lại.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSocialLogin = async (provider: 'google' | 'facebook') => {
+    setAuthError(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: '0908123456',
+          provider,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(
+          data?.error ||
+            'Tài khoản của bạn đã bị khóa do vi phạm chính sách nhận hàng nhiều lần. Vui lòng liên hệ hotline để được hỗ trợ.'
+        );
+        return;
+      }
+      onLoginSuccess({
+        phone: '0908123456',
+        provider,
+        serverUser: data?.user,
+        accountWarning: data?.accountWarning ?? null,
+      });
+    } catch {
+      setAuthError('Không thể kết nối máy chủ để xác thực tài khoản.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleQuickDemoFill = () => {
@@ -177,6 +243,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setPhone('0908123456');
     setPassword('dauzen123');
     setErrors({});
+    setAuthError(null);
   };
 
   return (
@@ -379,6 +446,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               )}
             </div>
 
+            {authError && (
+              <div
+                role="alert"
+                className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-xs text-[#912018] font-medium flex items-start gap-2.5 leading-relaxed"
+              >
+                <span className="material-symbols-outlined text-[18px] text-[#C93B32] shrink-0 mt-0.5">
+                  block
+                </span>
+                <span>{authError}</span>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -426,13 +505,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() =>
-                onLoginSuccess({
-                  phone: '0908123456',
-                  provider: 'google',
-                })
-              }
-              className="py-2.5 px-3 rounded-2xl border border-outline-variant/60 bg-zen-beige/50 hover:bg-zen-beige text-xs font-semibold text-espresso transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={submitting}
+              onClick={() => void handleSocialLogin('google')}
+              className="py-2.5 px-3 rounded-2xl border border-outline-variant/60 bg-zen-beige/50 hover:bg-zen-beige text-xs font-semibold text-espresso transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -445,13 +520,9 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
             <button
               type="button"
-              onClick={() =>
-                onLoginSuccess({
-                  phone: '0908123456',
-                  provider: 'facebook',
-                })
-              }
-              className="py-2.5 px-3 rounded-2xl border border-outline-variant/60 bg-zen-beige/50 hover:bg-zen-beige text-xs font-semibold text-espresso transition-colors flex items-center justify-center gap-2 cursor-pointer"
+              disabled={submitting}
+              onClick={() => void handleSocialLogin('facebook')}
+              className="py-2.5 px-3 rounded-2xl border border-outline-variant/60 bg-zen-beige/50 hover:bg-zen-beige text-xs font-semibold text-espresso transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
               <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                 <path

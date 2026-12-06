@@ -12,6 +12,7 @@ export interface CollectionSectionProps {
   theme: 'forest' | 'beige';
   items: Product[];
   totalInCollection: number;
+  disableOrdering?: boolean;
   onExploreCollection: () => void;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
@@ -26,6 +27,7 @@ export const CollectionSection: React.FC<CollectionSectionProps> = ({
   theme,
   items,
   totalInCollection,
+  disableOrdering = false,
   onExploreCollection,
   onSelectProduct,
   onQuickAdd,
@@ -137,18 +139,20 @@ export const CollectionSection: React.FC<CollectionSectionProps> = ({
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickAdd(item);
-                      }}
-                      aria-label={`Thêm ${item.name} vào giỏ`}
-                      className={`min-h-[40px] px-4 rounded-full border text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${btnCls}`}
-                    >
-                      <span className="material-symbols-outlined text-[16px]">add</span>
-                      <span className="hidden sm:inline">Thêm</span>
-                    </button>
+                    {!disableOrdering && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onQuickAdd(item);
+                        }}
+                        aria-label={`Thêm ${item.name} vào giỏ`}
+                        className={`min-h-[40px] px-4 rounded-full border text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${btnCls}`}
+                      >
+                        <span className="material-symbols-outlined text-[16px]">add</span>
+                        <span className="hidden sm:inline">Thêm</span>
+                      </button>
+                    )}
                   </div>
                 </li>
               );

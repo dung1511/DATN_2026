@@ -16,6 +16,7 @@ interface AccountPortalPageProps {
   user: UserProfile;
   orders: Order[];
   addresses: Address[];
+  disableOrdering?: boolean;
   onNavigate: (route: ScreenRoute) => void;
   onUpdateProfile: (updates: Partial<UserProfile>) => void;
   onReorder: (order: Order) => void;
@@ -34,6 +35,7 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
   user,
   orders,
   addresses,
+  disableOrdering = false,
   onNavigate,
   onUpdateProfile,
   onReorder,
@@ -60,14 +62,21 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
   const [editingAddress, setEditingAddress] = useState<Address | null>(null);
 
   useEffect(() => {
+    if (!user || !user.isSignedIn) {
+      onNavigate('auth');
+      return;
+    }
     setName(user.name);
     setPhone(user.phone);
     setEmail(user.email);
     setBirthday(user.birthday);
     setGender(user.gender);
-  }, [user]);
+  }, [onNavigate, user]);
 
   const pointsPct = Math.min(100, Math.round((user.points / user.nextTierPoints) * 100));
+  const violationCount = user.violationCount ?? 0;
+  const isSuspended = Boolean(disableOrdering || user.accountStatus === 'suspended');
+  const isWarning = Boolean(!isSuspended && (user.accountStatus === 'warning' || violationCount >= 1));
 
   const filteredOrders = orders.filter((o) => {
     if (orderFilter === 'all') return true;
@@ -127,6 +136,43 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
       p.id
     )
   );
+
+  if (!user || !user.isSignedIn) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-6 py-16">
+        <div
+          className="bg-white border border-[#E4DDD0] rounded-3xl p-8 text-center space-y-4 shadow-sm"
+          role="alert"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-[#FAF7F2] border border-[#E4DDD0] text-[#2C4C35] flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-[28px]">lock</span>
+          </div>
+          <h1 className="font-display text-xl font-bold text-espresso">
+            Vui lòng đăng nhập để xem thông tin tài khoản
+          </h1>
+          <p className="text-sm text-on-surface-variant">
+            Hồ sơ cá nhân, lịch sử đơn hàng và sổ địa chỉ chỉ hiển thị khi bạn đã đăng nhập.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('auth')}
+              className="min-h-[42px] px-6 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-sm font-bold cursor-pointer"
+            >
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="min-h-[42px] px-5 py-2 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-sm font-semibold text-espresso cursor-pointer"
+            >
+              Về trang chủ
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-10">
@@ -242,6 +288,43 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
 
         {/* Right Main Content */}
         <div className="lg:col-span-9 space-y-10">
+          {isSuspended && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] p-4 sm:p-5 flex items-start gap-3.5 text-[#912018]"
+            >
+              <span className="material-symbols-outlined text-[22px] text-[#C93B32] shrink-0 mt-0.5">
+                gpp_bad
+              </span>
+              <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
+                <p className="font-bold">Tài khoản của bạn đang bị khóa chức năng đặt hàng</p>
+                <p>
+                  Tài khoản đã bị khóa do vi phạm chính sách nhận hàng nhiều lần (
+                  <span className="font-mono-num font-bold">{Math.max(3, violationCount)}</span> lần).
+                  Vui lòng liên hệ hotline <strong className="font-mono-num">1900 6868</strong> để được hỗ trợ mở khóa.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {isWarning && (
+            <div
+              role="status"
+              className="rounded-2xl border border-[#F5C57B] bg-[#FFF8EB] p-4 sm:p-5 flex items-start gap-3.5 text-[#7A4A0B]"
+            >
+              <span className="material-symbols-outlined text-[22px] text-[#B76E00] shrink-0 mt-0.5">
+                warning
+              </span>
+              <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
+                <p className="font-bold">Cảnh báo tín nhiệm nhận hàng</p>
+                <p>
+                  Cảnh báo: Bạn đã có{' '}
+                  <span className="font-mono-num font-bold">{violationCount || 1}</span> lần vi phạm chính sách nhận hàng. Tài khoản sẽ bị khóa nếu vi phạm lần thứ 3.
+                </p>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'profile' && (
             <div className="space-y-6">
               <div className="bg-surface-container-lowest rounded-[2.25rem] p-6 sm:p-8 shadow-zen border border-outline-variant/40 space-y-6">
@@ -566,14 +649,16 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                             >
                               Chi tiết đơn
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onReorder(order)}
-                              className="px-5 py-2 rounded-full bg-espresso text-[#faf4ea] text-xs font-semibold hover:bg-primary transition-colors flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">replay</span>
-                              <span>{isCancelled ? 'Đặt lại món này' : 'Mua lại'}</span>
-                            </button>
+                            {!isSuspended && (
+                              <button
+                                type="button"
+                                onClick={() => onReorder(order)}
+                                className="px-5 py-2 rounded-full bg-espresso text-[#faf4ea] text-xs font-semibold hover:bg-primary transition-colors flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">replay</span>
+                                <span>{isCancelled ? 'Đặt lại món này' : 'Mua lại'}</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -721,6 +806,7 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
                   product={p}
                   onSelectProduct={onSelectProduct}
                   onQuickAdd={onQuickAdd}
+                  disableOrdering={isSuspended}
                   compact
                 />
               ))}
@@ -734,6 +820,7 @@ export const AccountPortalPage: React.FC<AccountPortalPageProps> = ({
         onClose={() => setSelectedOrder(null)}
         onReorder={onReorder}
         onDownloadReceipt={onDownloadReceipt}
+        disableOrdering={isSuspended}
       />
       <AddressModal
         key={editingAddress?.id || (addressModalOpen ? 'new' : 'closed')}

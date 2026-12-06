@@ -11,13 +11,18 @@ import {
   ABGroupMetrics,
   ABTestingConfig,
   ABTestingStatsResponse,
+  AccountStatus,
   AlgorithmSettings,
+  AppNotification,
   ExperimentGroup,
   ForYouRecommendationItem,
   InteractionAction,
   InteractionEvent,
   InteractionSource,
   ManagedCustomerRecord,
+  NotificationAudience,
+  NotificationSeverity,
+  NotificationType,
   Order,
   OrderStatus,
   OrderTimelineEntry,
@@ -33,6 +38,7 @@ import {
   TimeContextPeriod,
   TrendingProductItem,
   UserProfile,
+  ViolationLog,
 } from './src/types';
 import { INITIAL_USER_PROFILE, PRODUCTS } from './src/data/dauData';
 import {
@@ -56,6 +62,7 @@ import {
   mergeAndDeduplicateInteractions,
   RankedProductResult,
   rankProductsForUser,
+  TastePriorityDimension,
   UserSegmentAnalyticsFilter,
 } from './src/utils/recommendationEngine';
 import {
@@ -63,23 +70,30 @@ import {
   deletePromotionMysql,
   deleteStaffMysql,
   getMysqlStatus,
+  getUserViolationLogsMysql,
   hashPassword,
   initMysqlStore,
   insertInteractionMysql,
   insertInteractionsBatchMysql,
+  insertNotificationMysql,
   insertOrderMysql,
+  markAllNotificationsReadMysql,
+  markNotificationReadMysql,
   mergeGuestInteractionsMysql,
   queryABTestingStatsMysql,
   queryCrossSellProductsMysql,
   queryRecentlyViewedMysql,
   querySwipeInteractedIdsMysql,
   queryTrending24hMysql,
+  recordUserViolationMysql,
   saveABTestingConfigMysql,
   saveAlgorithmSettingsMysql,
   syncCatalogToMysql,
+  unlockUserAccountMysql,
   updateOrderStatusMysql,
   updateProductStockMysql,
   updateUsersExperimentGroupMysql,
+  upsertCustomerUserMysql,
   upsertProductMysql,
   upsertPromotionMysql,
   upsertStaffMysql,
@@ -145,10 +159,124 @@ interface RecommendationStore {
   products: Product[];
   orders: Order[];
   users: ManagedCustomerRecord[];
+  violationLogs: ViolationLog[];
+  notifications: AppNotification[];
   staffMembers: StaffRecordInternal[];
   promotions: PromotionRecord[];
   staffCredentialHash?: string;
   adminCredentialHash?: string;
+}
+
+function buildDefaultNotifications(): AppNotification[] {
+  const now = Date.now();
+  return [
+    {
+      id: 'notif-seed-1',
+      userId: 'cus-01',
+      title: 'Ưu đãi thành viên DAU Club',
+      message: 'Mã giảm giá 20% cho đơn hàng tiếp theo của bạn — nhập mã DAUCLUB10 hoặc DAUXANH15.',
+      type: 'promo',
+      severity: 'info',
+      audience: 'customer',
+      promoCode: 'DAUCLUB10',
+      isRead: false,
+      createdAt: new Date(now - 5 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'notif-seed-2',
+      userId: 'cus-01',
+      title: 'Đơn hàng #DAU1024 đã giao thành công',
+      message: 'Cảm ơn bạn đã thưởng thức Trà đào cam sả cùng DAU Tea!',
+      type: 'order',
+      severity: 'info',
+      audience: 'customer',
+      orderId: '#DAU1024',
+      isRead: true,
+      createdAt: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'notif-seed-staff-1',
+      userId: 'ROLE_STAFF',
+      title: 'Ca làm việc đã sẵn sàng',
+      message: 'Kiểm tra tab Pha chế & Giao hàng để nhận đơn mới nhanh nhất.',
+      type: 'order',
+      severity: 'info',
+      audience: 'staff',
+      isRead: false,
+      createdAt: new Date(now - 15 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'notif-seed-admin-1',
+      userId: 'ROLE_ADMIN',
+      title: 'Hệ thống DAU Tea đang hoạt động ổn định',
+      message: 'Theo dõi đơn hàng, tồn kho và cảnh báo tín nhiệm trực tiếp tại đây.',
+      type: 'order',
+      severity: 'info',
+      audience: 'admin',
+      isRead: false,
+      createdAt: new Date(now - 20 * 60 * 1000).toISOString(),
+    },
+  ];
+}
+
+function pushNotificationToStore(
+  store: RecommendationStore,
+  params: {
+    userId: string;
+    title: string;
+    message: string;
+    type: NotificationType;
+    severity?: NotificationSeverity;
+    audience?: NotificationAudience;
+    orderId?: string | null;
+    promoCode?: string | null;
+    isRead?: boolean;
+  }
+): AppNotification {
+  const createdAt = new Date().toISOString();
+  const notif: AppNotification = {
+    id: `notif-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    userId: params.userId,
+    title: params.title,
+    message: params.message,
+    type: params.type,
+    severity: params.severity || 'info',
+    audience: params.audience || 'customer',
+    orderId: params.orderId ?? null,
+    promoCode: params.promoCode ?? null,
+    isRead: Boolean(params.isRead),
+    createdAt,
+  };
+  store.notifications = [notif, ...store.notifications].slice(0, 1000);
+  void insertNotificationMysql({
+    ...params,
+    createdAt,
+  }).then((mysqlId) => {
+    if (mysqlId) {
+      notif.id = mysqlId;
+    }
+  });
+  return notif;
+}
+
+function normalizeCustomerReputation(user: ManagedCustomerRecord): ManagedCustomerRecord {
+  const violationCount = Math.max(0, Number(user.violationCount ?? 0));
+  const rawAccountStatus = user.accountStatus;
+  let accountStatus: AccountStatus =
+    rawAccountStatus === 'suspended' || rawAccountStatus === 'warning' || rawAccountStatus === 'active'
+      ? rawAccountStatus
+      : user.status === 'locked'
+      ? 'suspended'
+      : 'active';
+  if (violationCount >= 3 && accountStatus === 'active') {
+    accountStatus = 'suspended';
+  }
+  return {
+    ...user,
+    violationCount,
+    accountStatus,
+    status: accountStatus === 'suspended' ? 'locked' : 'active',
+  };
 }
 
 const SESSION_SIGNING_KEY =
@@ -330,7 +458,9 @@ function loadOrInitStore(): RecommendationStore {
     interactions: buildInitialInteractions(normalizedProducts, seededOrders),
     products: normalizedProducts,
     orders: seededOrders,
-    users: INITIAL_MANAGED_CUSTOMERS,
+    users: INITIAL_MANAGED_CUSTOMERS.map(normalizeCustomerReputation),
+    violationLogs: [],
+    notifications: buildDefaultNotifications(),
     staffMembers: buildDefaultStaffMembers(),
     promotions: buildDefaultPromotions(),
   };
@@ -404,8 +534,13 @@ function loadOrInitStore(): RecommendationStore {
         orders: loadedOrders,
         users:
           Array.isArray(parsed.users) && parsed.users.length > 0
-            ? parsed.users
+            ? parsed.users.map(normalizeCustomerReputation)
             : fallback.users,
+        violationLogs: Array.isArray(parsed.violationLogs) ? parsed.violationLogs : [],
+        notifications:
+          Array.isArray(parsed.notifications) && parsed.notifications.length > 0
+            ? parsed.notifications
+            : fallback.notifications,
         staffMembers:
           Array.isArray(parsed.staffMembers) && parsed.staffMembers.length > 0
             ? parsed.staffMembers
@@ -554,6 +689,48 @@ async function checkStuckOrders(store: RecommendationStore): Promise<number> {
 
     store.orders[index] = updatedOrder;
     updatedOrders.push(updatedOrder);
+
+    if (updatedOrder.isDelayed && updatedOrder.status !== 'cancelled') {
+      pushNotificationToStore(store, {
+        userId: 'ROLE_ADMIN',
+        title: `Cảnh báo đơn trễ ${updatedOrder.id}`,
+        message: `Đơn ${updatedOrder.id} (${updatedOrder.recipientName}) đang xử lý chậm ở trạng thái "${ORDER_STATUS_META[updatedOrder.status]?.label || updatedOrder.status}".`,
+        type: 'alert',
+        severity: 'warning',
+        audience: 'admin',
+        orderId: updatedOrder.id,
+      });
+      pushNotificationToStore(store, {
+        userId: 'ROLE_STAFF',
+        title: `Đơn ${updatedOrder.id} đang trễ tiến độ`,
+        message: `Vui lòng kiểm tra và cập nhật tiến độ cho đơn ${updatedOrder.id}.`,
+        type: 'alert',
+        severity: 'warning',
+        audience: 'staff',
+        orderId: updatedOrder.id,
+      });
+    } else if (updatedOrder.status === 'cancelled') {
+      if (updatedOrder.userId) {
+        pushNotificationToStore(store, {
+          userId: updatedOrder.userId,
+          title: `Đơn hàng ${updatedOrder.id} đã tự động hủy`,
+          message: updatedOrder.cancelReason || 'Đơn hàng đã tự động hủy do quá thời gian xử lý.',
+          type: 'order',
+          severity: 'warning',
+          audience: 'customer',
+          orderId: updatedOrder.id,
+        });
+      }
+      pushNotificationToStore(store, {
+        userId: 'ROLE_ADMIN',
+        title: `Đơn ${updatedOrder.id} tự động hủy quá hạn`,
+        message: updatedOrder.cancelReason || 'Đơn hàng quá thời gian chờ xử lý.',
+        type: 'alert',
+        severity: 'warning',
+        audience: 'admin',
+        orderId: updatedOrder.id,
+      });
+    }
   }
 
   if (updatedOrders.length === 0) return 0;
@@ -679,7 +856,11 @@ async function startServer() {
   });
   if (mysqlState.connected) {
     if (mysqlState.products) store.products = mysqlState.products.map(normalizeProductStock);
-    if (mysqlState.users) store.users = mysqlState.users;
+    if (mysqlState.users) store.users = mysqlState.users.map(normalizeCustomerReputation);
+    if (mysqlState.violationLogs) store.violationLogs = mysqlState.violationLogs;
+    if (mysqlState.notifications && mysqlState.notifications.length > 0) {
+      store.notifications = mysqlState.notifications;
+    }
     if (mysqlState.orders) store.orders = mysqlState.orders;
     if (mysqlState.interactions) store.interactions = mysqlState.interactions;
     if (mysqlState.settings) store.settings = mysqlState.settings;
@@ -795,6 +976,8 @@ async function startServer() {
     options?: {
       excludeProductIdsForDiversity?: Set<string>;
       timePeriod?: TimeContextPeriod;
+      priorityDimension?: TastePriorityDimension;
+      randomizeTies?: boolean;
     }
   ): RankedProductResult[] => {
     if (algo === 'bestseller_only') {
@@ -1206,6 +1389,83 @@ async function startServer() {
     );
   };
 
+  const SUSPENDED_ACCOUNT_ERROR_MSG =
+    'Tài khoản của bạn đã bị khóa do vi phạm chính sách nhận hàng nhiều lần. Vui lòng liên hệ hotline để được hỗ trợ.';
+
+  const normalizePhoneNumber = (raw: unknown): string =>
+    String(raw || '')
+      .replace(/[\s.-]/g, '')
+      .trim();
+
+  const findCustomerUser = (
+    userId?: string | null,
+    phone?: string | null
+  ): ManagedCustomerRecord | undefined => {
+    const cleanId = String(userId || '').trim();
+    const cleanPhone = normalizePhoneNumber(phone);
+    if (cleanId) {
+      const byId = store.users.find((u) => u.id === cleanId);
+      if (byId) return byId;
+    }
+    if (cleanPhone) {
+      const byPhone = store.users.find(
+        (u) => normalizePhoneNumber(u.phone) === cleanPhone
+      );
+      if (byPhone) return byPhone;
+    }
+    return undefined;
+  };
+
+  interface AccountStatusCheckContext {
+    user?: ManagedCustomerRecord;
+    accountStatus: AccountStatus;
+    violationCount: number;
+  }
+
+  const checkAccountStatus = (options?: { blockSuspended?: boolean }) => {
+    const blockSuspended = options?.blockSuspended !== false;
+    return (req: Request, res: Response, next: NextFunction) => {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const userId = String(
+        req.params?.userId || body.userId || req.query?.userId || ''
+      ).trim();
+      const phone = normalizePhoneNumber(
+        body.phone || body.recipientPhone || req.query?.phone || ''
+      );
+
+      const matched = findCustomerUser(userId, phone);
+      const accountStatus: AccountStatus = matched
+        ? matched.accountStatus || (matched.status === 'locked' ? 'suspended' : 'active')
+        : 'active';
+      const violationCount = Math.max(0, Number(matched?.violationCount ?? 0));
+
+      (req as Request & { accountCheck?: AccountStatusCheckContext }).accountCheck = {
+        user: matched,
+        accountStatus,
+        violationCount,
+      };
+
+      if (blockSuspended && accountStatus === 'suspended') {
+        res.status(403).json({
+          error: SUSPENDED_ACCOUNT_ERROR_MSG,
+          code: 'ACCOUNT_SUSPENDED',
+          accountStatus: 'suspended',
+          violationCount,
+        });
+        return;
+      }
+
+      next();
+    };
+  };
+
+  const VALID_VIOLATION_TYPES = new Set<string>([
+    'not_received',
+    'no_answer',
+    'cancelled_too_much',
+    'other',
+  ]);
+
   const subtractStockForOrder = (order: Order): Order => {
     if (order.stockDeducted || order.status === 'cancelled') return order;
     let changed = false;
@@ -1531,8 +1791,112 @@ async function startServer() {
     res.status(401).json({ error: 'Số điện thoại hoặc mật khẩu Quản trị viên không đúng.' });
   });
 
-  // 1d. POST /api/orders - Tạo đơn hàng mới (status mặc định: 'pending', khởi tạo timeline, lưu promotion)
-  app.post('/api/orders', (req, res) => {
+  // 1c-customer-auth. POST /api/auth/login & GET /api/users/:userId/status
+  app.post('/api/auth/login', checkAccountStatus({ blockSuspended: true }), (req, res) => {
+    const body = req.body || {};
+    const phone = normalizePhoneNumber(body.phone);
+    const provider = body.provider ? String(body.provider) : 'phone';
+    const isNewRegistration = Boolean(body.isNewRegistration);
+    const requestedName = String(body.name || '').trim();
+
+    if (provider === 'phone' && !/^0\d{9}$/.test(phone)) {
+      res.status(400).json({
+        error: 'Số điện thoại không hợp lệ — vui lòng nhập đúng 10 chữ số (VD: 0908123456).',
+      });
+      return;
+    }
+
+    const accountCheck = (req as Request & { accountCheck?: AccountStatusCheckContext }).accountCheck;
+    let customer =
+      accountCheck?.user ||
+      findCustomerUser(
+        provider !== 'phone' && !phone ? 'cus-01' : undefined,
+        phone || (provider !== 'phone' ? '0908123456' : '')
+      );
+
+    if (!customer) {
+      const newUserId =
+        phone === '0908123456'
+          ? 'cus-01'
+          : `usr-${Date.now()}`;
+      customer = normalizeCustomerReputation({
+        id: newUserId,
+        name:
+          requestedName ||
+          (phone === '0908123456' ? INITIAL_USER_PROFILE.name : 'Thành viên DAU'),
+        phone: phone || '0908123456',
+        email: 'member@dau.vn',
+        tier: 'Thành viên DAU Mới',
+        points: isNewRegistration ? 50 : 0,
+        status: 'active',
+        violationCount: 0,
+        accountStatus: 'active',
+        joinedDate: new Date().toLocaleDateString('vi-VN'),
+        favoriteDrink: 'Chưa đặt món',
+        tasteTags: [],
+        role: 'customer',
+      });
+      store.users = [customer, ...store.users];
+      persistStore(store);
+      void upsertCustomerUserMysql(customer);
+    }
+
+    const normalized = normalizeCustomerReputation(customer);
+    if (normalized.accountStatus === 'suspended') {
+      res.status(403).json({
+        error: SUSPENDED_ACCOUNT_ERROR_MSG,
+        code: 'ACCOUNT_SUSPENDED',
+        accountStatus: 'suspended',
+        violationCount: normalized.violationCount ?? 3,
+      });
+      return;
+    }
+
+    const warningMessage =
+      normalized.accountStatus === 'warning'
+        ? `Cảnh báo: Bạn đã có ${normalized.violationCount ?? 1} lần vi phạm chính sách nhận hàng. Tài khoản sẽ bị khóa nếu vi phạm lần thứ 3.`
+        : null;
+
+    res.json({
+      ok: true,
+      user: normalized,
+      accountWarning: warningMessage,
+    });
+  });
+
+  app.get('/api/users/:userId/status', (req, res) => {
+    const rawUserId = decodeURIComponent(String(req.params.userId || '')).trim();
+    const phone = normalizePhoneNumber(req.query.phone);
+    const matched = findCustomerUser(rawUserId, phone);
+    if (!matched) {
+      res.json({
+        userId: rawUserId,
+        violationCount: 0,
+        accountStatus: 'active' as AccountStatus,
+        status: 'active' as const,
+        warningMessage: null,
+      });
+      return;
+    }
+    const normalized = normalizeCustomerReputation(matched);
+    const violationCount = normalized.violationCount ?? 0;
+    const accountStatus = normalized.accountStatus ?? 'active';
+    res.json({
+      userId: normalized.id,
+      violationCount,
+      accountStatus,
+      status: normalized.status,
+      warningMessage:
+        accountStatus === 'warning'
+          ? `Cảnh báo: Bạn đã có ${violationCount} lần vi phạm chính sách nhận hàng. Tài khoản sẽ bị khóa nếu vi phạm lần thứ 3.`
+          : accountStatus === 'suspended'
+          ? SUSPENDED_ACCOUNT_ERROR_MSG
+          : null,
+    });
+  });
+
+  // 1d. POST /api/orders - Tạo đơn hàng mới (kiểm tra accountStatus, status mặc định: 'pending', khởi tạo timeline, lưu promotion)
+  app.post('/api/orders', checkAccountStatus({ blockSuspended: true }), (req, res) => {
     const incoming = req.body as Order;
     if (
       !incoming ||
@@ -1543,6 +1907,10 @@ async function startServer() {
       res.status(400).json({ error: 'Dữ liệu đơn hàng không hợp lệ.' });
       return;
     }
+
+    const accountCheck = (req as Request & { accountCheck?: AccountStatusCheckContext }).accountCheck;
+    const resolvedCustomer =
+      accountCheck?.user || findCustomerUser(incoming.userId, incoming.recipientPhone);
 
     const nowIso = new Date().toISOString();
     const initialTimeline: OrderTimelineEntry[] =
@@ -1558,6 +1926,7 @@ async function startServer() {
 
     const normalizedOrder: Order = {
       ...incoming,
+      userId: incoming.userId || resolvedCustomer?.id,
       createdAt: nowIso,
       pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
       promotionId: incoming.promotionId ?? null,
@@ -1571,6 +1940,37 @@ async function startServer() {
     const exists = store.orders.some((o) => o.id === normalizedOrder.id);
     if (!exists) {
       store.orders = [normalizedOrder, ...store.orders];
+
+      if (normalizedOrder.userId) {
+        pushNotificationToStore(store, {
+          userId: normalizedOrder.userId,
+          title: `Đơn hàng ${normalizedOrder.id} đã được tiếp nhận`,
+          message: 'Đơn hàng của bạn đã gửi đến quán và đang chờ nhân viên xác nhận.',
+          type: 'order',
+          severity: 'info',
+          audience: 'customer',
+          orderId: normalizedOrder.id,
+        });
+      }
+      pushNotificationToStore(store, {
+        userId: 'ROLE_STAFF',
+        title: `Đơn hàng mới ${normalizedOrder.id}`,
+        message: `${normalizedOrder.recipientName} vừa đặt ${normalizedOrder.items.length} món (${normalizedOrder.total.toLocaleString('vi-VN')}đ).`,
+        type: 'order',
+        severity: 'info',
+        audience: 'staff',
+        orderId: normalizedOrder.id,
+      });
+      pushNotificationToStore(store, {
+        userId: 'ROLE_ADMIN',
+        title: `Đơn hàng mới ${normalizedOrder.id}`,
+        message: `Khách ${normalizedOrder.recipientName} đặt đơn ${normalizedOrder.total.toLocaleString('vi-VN')}đ.`,
+        type: 'order',
+        severity: 'info',
+        audience: 'admin',
+        orderId: normalizedOrder.id,
+      });
+
       persistStore(store);
       void insertOrderMysql(normalizedOrder);
       console.log(
@@ -1582,11 +1982,19 @@ async function startServer() {
       invalidateRecommendationCache(normalizedOrder.userId);
     }
 
+    const warningMsg =
+      accountCheck?.accountStatus === 'warning'
+        ? `Cảnh báo: Bạn đã có ${accountCheck.violationCount} lần vi phạm chính sách nhận hàng. Vui lòng nhận hàng đúng hẹn để tránh bị khóa tài khoản.`
+        : null;
+
     res.status(201).json({
       ok: true,
       orderId: normalizedOrder.id,
       order: normalizedOrder,
       totalOrders: store.orders.length,
+      accountStatus: accountCheck?.accountStatus || 'active',
+      violationCount: accountCheck?.violationCount || 0,
+      accountWarning: warningMsg,
     });
   });
 
@@ -1634,19 +2042,34 @@ async function startServer() {
   // 1f. STAFF APIs: GET /api/staff/orders, GET /api/staff/notifications, PATCH /api/staff/orders/:orderId/status
   app.get('/api/staff/orders', requireStaffAuth, (req, res) => {
     void runStuckOrderCheck();
-    const tab = String(req.query.tab || 'barista') === 'delivery' ? 'delivery' : 'barista';
+    const rawTab = String(req.query.tab || 'barista');
+    const tab =
+      rawTab === 'delivery'
+        ? 'delivery'
+        : rawTab === 'cancelled'
+        ? 'cancelled'
+        : 'barista';
+    const reportedOrderIds = new Set(
+      store.violationLogs
+        .map((v) => v.orderId)
+        .filter((id): id is string => Boolean(id))
+    );
     const matching = store.orders
-      .filter((o) =>
-        tab === 'barista' ? isBaristaStatus(o.status) : isDeliveryStatus(o.status)
-      )
+      .filter((o) => {
+        if (tab === 'barista') return isBaristaStatus(o.status);
+        if (tab === 'delivery') return isDeliveryStatus(o.status);
+        return o.status === 'cancelled';
+      })
       .map((o) => ({
         ...o,
         timeline: ensureOrderTimeline(o),
+        violationReported: reportedOrderIds.has(o.id),
       }))
       .sort((a, b) => Number(Boolean(b.isDelayed)) - Number(Boolean(a.isDelayed)));
 
     const baristaCount = store.orders.filter((o) => isBaristaStatus(o.status)).length;
     const deliveryCount = store.orders.filter((o) => isDeliveryStatus(o.status)).length;
+    const cancelledCount = store.orders.filter((o) => o.status === 'cancelled').length;
 
     res.json({
       tab,
@@ -1654,6 +2077,7 @@ async function startServer() {
       counts: {
         barista: baristaCount,
         delivery: deliveryCount,
+        cancelled: cancelledCount,
       },
     });
   });
@@ -1671,6 +2095,161 @@ async function startServer() {
       baristaCount,
       deliveryCount,
     });
+  });
+
+  // 1f-notif. NOTIFICATION CENTER APIs (Phân quyền theo role: customer / staff / admin)
+  const resolveNotificationContext = (req: Request): {
+    authorized: boolean;
+    audience: NotificationAudience;
+    targetUserIds: string[];
+    isGuest: boolean;
+  } => {
+    const requestedRole = String(req.query.role || req.body?.role || 'customer').trim();
+    const rawUserId = String(req.query.userId || req.body?.userId || '').trim();
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    if (requestedRole === 'admin' || requestedRole === 'staff') {
+      const session = bearer ? verifyStaffToken(bearer) : null;
+      if (!session) {
+        return { authorized: false, audience: requestedRole, targetUserIds: [], isGuest: false };
+      }
+      if (requestedRole === 'admin' && session.role !== 'admin') {
+        return { authorized: false, audience: 'admin', targetUserIds: [], isGuest: false };
+      }
+      const roleBucket = requestedRole === 'admin' ? 'ROLE_ADMIN' : 'ROLE_STAFF';
+      return {
+        authorized: true,
+        audience: requestedRole,
+        targetUserIds: Array.from(new Set([roleBucket, session.id])),
+        isGuest: false,
+      };
+    }
+
+    const isGuest = !rawUserId || rawUserId.startsWith('dau_sess_');
+    if (isGuest) {
+      const guestBucket = rawUserId || 'GUEST_PUBLIC';
+      return {
+        authorized: true,
+        audience: 'customer',
+        targetUserIds: [guestBucket],
+        isGuest: true,
+      };
+    }
+
+    return {
+      authorized: true,
+      audience: 'customer',
+      targetUserIds: [rawUserId],
+      isGuest: false,
+    };
+  };
+
+  app.get('/api/notifications', (req, res) => {
+    const ctx = resolveNotificationContext(req);
+    if (!ctx.authorized) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập nhân viên hoặc quản trị để xem thông báo này.' });
+      return;
+    }
+
+    if (ctx.audience === 'customer') {
+      const primaryUserId = ctx.targetUserIds[0];
+      // Đảm bảo mỗi khách hàng / phiên khách có sẵn thông báo khuyến mãi đang hoạt động
+      const hasAnyPromo = store.notifications.some(
+        (n) =>
+          (n.audience || 'customer') === 'customer' &&
+          n.userId === primaryUserId &&
+          n.type === 'promo'
+      );
+      if (!hasAnyPromo) {
+        pushNotificationToStore(store, {
+          userId: primaryUserId,
+          title: 'Ưu đãi dành riêng cho bạn tại DAU Tea',
+          message: 'Mã giảm giá 20% cho đơn hàng tiếp theo của bạn — nhập DAUCLUB10 hoặc DAUXANH15.',
+          type: 'promo',
+          severity: 'info',
+          audience: 'customer',
+          promoCode: 'DAUCLUB10',
+        });
+        persistStore(store);
+      }
+    }
+
+    const matched = store.notifications
+      .filter((n) => {
+        const aud = n.audience || 'customer';
+        if (aud !== ctx.audience) return false;
+        if (!ctx.targetUserIds.includes(n.userId)) return false;
+        if (ctx.isGuest && n.type !== 'promo') return false;
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 40);
+
+    const unreadCount = matched.filter((n) => !n.isRead).length;
+    res.json({
+      notifications: matched,
+      unreadCount,
+      audience: ctx.audience,
+    });
+  });
+
+  app.patch('/api/notifications/read-all', async (req, res) => {
+    const ctx = resolveNotificationContext(req);
+    if (!ctx.authorized) {
+      res.status(401).json({ error: 'Không có quyền thực hiện thao tác này.' });
+      return;
+    }
+
+    let updatedCount = 0;
+    store.notifications = store.notifications.map((n) => {
+      const aud = n.audience || 'customer';
+      if (
+        aud === ctx.audience &&
+        ctx.targetUserIds.includes(n.userId) &&
+        (!ctx.isGuest || n.type === 'promo') &&
+        !n.isRead
+      ) {
+        updatedCount += 1;
+        return { ...n, isRead: true };
+      }
+      return n;
+    });
+
+    if (updatedCount > 0) {
+      persistStore(store);
+      await markAllNotificationsReadMysql(ctx.targetUserIds, ctx.audience);
+    }
+
+    res.json({ ok: true, updatedCount });
+  });
+
+  app.patch('/api/notifications/:id/read', async (req, res) => {
+    const ctx = resolveNotificationContext(req);
+    if (!ctx.authorized) {
+      res.status(401).json({ error: 'Không có quyền thực hiện thao tác này.' });
+      return;
+    }
+    const targetId = decodeURIComponent(String(req.params.id || '')).trim();
+    const idx = store.notifications.findIndex((n) => String(n.id) === targetId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Không tìm thấy thông báo.' });
+      return;
+    }
+
+    const found = store.notifications[idx];
+    const aud = found.audience || 'customer';
+    if (aud !== ctx.audience || !ctx.targetUserIds.includes(found.userId)) {
+      res.status(403).json({ error: 'Bạn không có quyền cập nhật thông báo này.' });
+      return;
+    }
+
+    const updated: AppNotification = { ...found, isRead: true };
+    store.notifications[idx] = updated;
+    persistStore(store);
+    await markNotificationReadMysql(found.id);
+
+    res.json({ ok: true, notification: updated });
   });
 
   const ALLOWED_STAFF_STATUS_UPDATES = new Set<OrderStatus>([
@@ -1804,6 +2383,52 @@ async function startServer() {
 
     if (updatedOrder.userId) {
       invalidateRecommendationCache(updatedOrder.userId);
+      const statusMessages: Partial<Record<OrderStatus, { title: string; message: string; severity?: NotificationSeverity }>> = {
+        confirmed: {
+          title: `Đơn hàng ${updatedOrder.id} đã được xác nhận`,
+          message: `Nhân viên ${staffName} đã tiếp nhận đơn hàng của bạn.`,
+        },
+        preparing: {
+          title: `Đơn hàng ${updatedOrder.id} đang được pha chế`,
+          message: 'Barista DAU Tea đang chuẩn bị những ly trà tươi ngon cho bạn.',
+        },
+        ready: {
+          title: `Đơn hàng ${updatedOrder.id} đã pha chế xong`,
+          message: 'Đơn hàng đã sẵn sàng bàn giao cho nhân viên giao hàng.',
+        },
+        delivering: {
+          title: `Đơn hàng ${updatedOrder.id} đang được giao đến bạn`,
+          message: `Shipper đang trên đường giao tới ${updatedOrder.deliveryAddress}.`,
+        },
+        arrived: {
+          title: `Shipper đã đến với đơn ${updatedOrder.id}`,
+          message: 'Nhân viên giao hàng đang chờ bạn nhận món tại điểm giao.',
+        },
+        completed: {
+          title: `Đơn hàng ${updatedOrder.id} đã hoàn thành`,
+          message: 'Cảm ơn bạn đã tin yêu DAU Tea! Chúc bạn thưởng thức ngon miệng.',
+        },
+        cancelled: {
+          title: `Đơn hàng ${updatedOrder.id} đã bị hủy`,
+          message: updatedOrder.cancelReason
+            ? `Lý do: ${updatedOrder.cancelReason}`
+            : 'Đơn hàng đã được cập nhật sang trạng thái hủy.',
+          severity: 'warning',
+        },
+      };
+      const meta = statusMessages[nextStatus];
+      if (meta) {
+        pushNotificationToStore(store, {
+          userId: updatedOrder.userId,
+          title: meta.title,
+          message: meta.message,
+          type: 'order',
+          severity: meta.severity || 'info',
+          audience: 'customer',
+          orderId: updatedOrder.id,
+        });
+        persistStore(store);
+      }
     }
 
     res.json({
@@ -2273,6 +2898,23 @@ async function startServer() {
     };
 
     store.promotions = [created, ...store.promotions];
+    if (created.isActive) {
+      const discountDesc =
+        created.discountType === 'percent'
+          ? `giảm ${created.discountValue}%`
+          : `giảm ${created.discountValue.toLocaleString('vi-VN')}đ`;
+      for (const cust of store.users.filter((u) => (u.role || 'customer') === 'customer')) {
+        pushNotificationToStore(store, {
+          userId: cust.id,
+          title: `Khuyến mãi mới: ${created.name}`,
+          message: `Nhập mã ${created.code} để được ${discountDesc} cho đơn hàng tiếp theo của bạn!`,
+          type: 'promo',
+          severity: 'info',
+          audience: 'customer',
+          promoCode: created.code,
+        });
+      }
+    }
     persistStore(store);
     void upsertPromotionMysql(created);
     auditAdminAction(req, 'CREATE_PROMOTION', created.id);
@@ -2602,6 +3244,11 @@ async function startServer() {
   app.get('/api/admin/orders', requireAdminAuth, (req, res) => {
     const statusParam = String(req.query.status || 'all').trim();
     const searchParam = String(req.query.search || '').trim().toLowerCase();
+    const reportedOrderIds = new Set(
+      store.violationLogs
+        .map((v) => v.orderId)
+        .filter((id): id is string => Boolean(id))
+    );
 
     const filtered = store.orders
       .filter((o) => {
@@ -2621,6 +3268,7 @@ async function startServer() {
       .map((o) => ({
         ...o,
         timeline: ensureOrderTimeline(o),
+        violationReported: reportedOrderIds.has(o.id),
       }));
 
     res.json({ orders: filtered, total: filtered.length });
@@ -2716,6 +3364,17 @@ async function startServer() {
     };
 
     store.orders[orderIdx] = updatedOrder;
+    if (updatedOrder.userId) {
+      pushNotificationToStore(store, {
+        userId: updatedOrder.userId,
+        title: `Đơn hàng ${updatedOrder.id} đã bị hủy`,
+        message: `Lý do: ${reason}`,
+        type: 'order',
+        severity: 'warning',
+        audience: 'customer',
+        orderId: updatedOrder.id,
+      });
+    }
     persistStore(store);
     void updateOrderStatusMysql(
       updatedOrder.id,
@@ -2728,6 +3387,222 @@ async function startServer() {
     auditAdminAction(req, 'CANCEL_ORDER', updatedOrder.id);
 
     res.json({ ok: true, order: updatedOrder });
+  });
+
+  // --- NHÓM 5b: CẢNH BÁO TÍN NHIỆM & KHÓA/MỞ KHÓA TÀI KHOẢN (/api/admin/users/*) ---
+  app.get('/api/admin/customers', requireAdminAuth, (_req, res) => {
+    res.json({
+      customers: store.users.map(normalizeCustomerReputation),
+      total: store.users.length,
+    });
+  });
+
+  app.get('/api/admin/users/:userId/violations', requireStaffAuth, async (req, res) => {
+    const rawUserId = decodeURIComponent(String(req.params.userId || '')).trim();
+    const targetUser = findCustomerUser(rawUserId);
+    const resolvedId = targetUser?.id || rawUserId;
+
+    const mysqlLogs = await getUserViolationLogsMysql(resolvedId);
+    const localLogs = store.violationLogs.filter((v) => v.userId === resolvedId);
+    const logs = mysqlLogs.length > 0 ? mysqlLogs : localLogs;
+
+    res.json({
+      userId: resolvedId,
+      violationCount: targetUser?.violationCount ?? logs.length,
+      accountStatus: targetUser?.accountStatus ?? 'active',
+      violations: logs,
+    });
+  });
+
+  app.post('/api/admin/users/:userId/report-violation', requireStaffAuth, async (req, res) => {
+    const rawUserId = decodeURIComponent(String(req.params.userId || '')).trim();
+    const body = (req.body || {}) as {
+      order_id?: string;
+      violation_type?: string;
+      note?: string;
+      phone?: string;
+      recipient_name?: string;
+    };
+
+    const orderId = body.order_id ? String(body.order_id).trim() : null;
+    const violationType = String(body.violation_type || '').trim();
+    const note = String(body.note || '').trim().slice(0, 500);
+
+    if (!VALID_VIOLATION_TYPES.has(violationType)) {
+      res.status(400).json({
+        error: 'Loại vi phạm không hợp lệ.',
+      });
+      return;
+    }
+
+    if (orderId) {
+      const alreadyReported = store.violationLogs.some((v) => v.orderId === orderId);
+      if (alreadyReported) {
+        res.status(409).json({
+          error: `Đơn hàng ${orderId} đã được báo cáo vi phạm trước đó.`,
+        });
+        return;
+      }
+    }
+
+    const matchedOrder = orderId
+      ? store.orders.find(
+          (o) =>
+            o.id === orderId ||
+            o.id.replace(/^#/, '').toLowerCase() === orderId.replace(/^#/, '').toLowerCase()
+        )
+      : undefined;
+
+    const lookupPhone = normalizePhoneNumber(
+      body.phone || matchedOrder?.recipientPhone || ''
+    );
+
+    let targetUser = findCustomerUser(
+      rawUserId && rawUserId !== 'unknown' ? rawUserId : matchedOrder?.userId,
+      lookupPhone
+    );
+
+    // Nếu đơn đặt từ SĐT chưa có hồ sơ trong store.users, tự động tạo hồ sơ khách hàng theo SĐT để ghi nhận tín nhiệm
+    if (!targetUser) {
+      const generatedId =
+        rawUserId && rawUserId !== 'unknown'
+          ? rawUserId
+          : matchedOrder?.userId || `usr-${lookupPhone || Date.now()}`;
+      targetUser = normalizeCustomerReputation({
+        id: generatedId,
+        name:
+          String(body.recipient_name || matchedOrder?.recipientName || 'Khách hàng DAU').trim(),
+        phone: lookupPhone || '0900000000',
+        email: 'khachhang@dau.vn',
+        tier: 'Thành viên DAU Mới',
+        points: 0,
+        status: 'active',
+        violationCount: 0,
+        accountStatus: 'active',
+        joinedDate: new Date().toLocaleDateString('vi-VN'),
+        favoriteDrink: matchedOrder?.items?.[0]?.name || 'Trà Đào Cam Sả',
+        tasteTags: [],
+        role: 'customer',
+      });
+      store.users = [targetUser, ...store.users];
+      await upsertCustomerUserMysql(targetUser);
+    }
+
+    const nextViolationCount = Math.max(0, Number(targetUser.violationCount ?? 0)) + 1;
+    const nextAccountStatus: AccountStatus =
+      nextViolationCount >= 3 ? 'suspended' : 'warning';
+
+    const updatedUser: ManagedCustomerRecord = {
+      ...targetUser,
+      violationCount: nextViolationCount,
+      accountStatus: nextAccountStatus,
+      status: nextAccountStatus === 'suspended' ? 'locked' : 'active',
+    };
+
+    store.users = store.users.map((u) => (u.id === updatedUser.id ? updatedUser : u));
+
+    const staffSession = (req as Request & { staffSession?: StaffSessionPayload }).staffSession;
+    const mysqlLogId = await recordUserViolationMysql({
+      userId: updatedUser.id,
+      orderId: matchedOrder?.id || orderId,
+      violationType,
+      note,
+      nextViolationCount,
+      nextAccountStatus,
+    });
+
+    const newLog: ViolationLog = {
+      id: mysqlLogId ?? `vio-${Date.now()}`,
+      userId: updatedUser.id,
+      orderId: matchedOrder?.id || orderId,
+      violationType,
+      note,
+      reportedBy: staffSession?.name || staffSession?.id || 'Nhân viên DAU',
+      createdAt: new Date().toISOString(),
+    };
+
+    store.violationLogs = [newLog, ...store.violationLogs].slice(0, 2000);
+
+    if (nextAccountStatus === 'suspended') {
+      pushNotificationToStore(store, {
+        userId: updatedUser.id,
+        title: 'Tài khoản của bạn đã bị khóa',
+        message: `Tài khoản đã bị khóa do vi phạm chính sách nhận hàng ${nextViolationCount} lần. Vui lòng liên hệ hotline 1900 6868 để được hỗ trợ.`,
+        type: 'alert',
+        severity: 'danger',
+        audience: 'customer',
+        orderId: newLog.orderId,
+      });
+      pushNotificationToStore(store, {
+        userId: 'ROLE_ADMIN',
+        title: `Khóa tài khoản ${updatedUser.name}`,
+        message: `Khách ${updatedUser.name} (${updatedUser.phone}) vừa chạm mốc ${nextViolationCount} lần vi phạm nhận hàng và đã bị khóa tự động.`,
+        type: 'alert',
+        severity: 'danger',
+        audience: 'admin',
+        orderId: newLog.orderId,
+      });
+    } else {
+      pushNotificationToStore(store, {
+        userId: updatedUser.id,
+        title: `Cảnh báo tín nhiệm (Lần ${nextViolationCount}/3)`,
+        message: `Cảnh báo: Bạn đã có ${nextViolationCount} lần vi phạm chính sách nhận hàng. Tài khoản sẽ bị khóa nếu vi phạm lần thứ 3.`,
+        type: 'alert',
+        severity: 'warning',
+        audience: 'customer',
+        orderId: newLog.orderId,
+      });
+    }
+
+    persistStore(store);
+    auditAdminAction(req, `REPORT_VIOLATION(${violationType})`, updatedUser.id);
+
+    const statusNotice =
+      nextAccountStatus === 'suspended'
+        ? `Đã ghi nhận vi phạm lần ${nextViolationCount}. Tài khoản ${updatedUser.name} đã tự động chuyển sang trạng thái Đã khóa (Suspended).`
+        : `Đã ghi nhận vi phạm lần ${nextViolationCount}. Tài khoản ${updatedUser.name} đang ở trạng thái Cảnh báo.`;
+
+    res.status(201).json({
+      ok: true,
+      user: updatedUser,
+      violationLog: newLog,
+      message: statusNotice,
+    });
+  });
+
+  app.post('/api/admin/users/:userId/unlock', requireAdminAuth, async (req, res) => {
+    const rawUserId = decodeURIComponent(String(req.params.userId || '')).trim();
+    const targetUser = findCustomerUser(rawUserId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'Không tìm thấy tài khoản khách hàng cần mở khóa.' });
+      return;
+    }
+
+    const unlockedUser: ManagedCustomerRecord = {
+      ...targetUser,
+      violationCount: 0,
+      accountStatus: 'active',
+      status: 'active',
+    };
+
+    store.users = store.users.map((u) => (u.id === unlockedUser.id ? unlockedUser : u));
+    pushNotificationToStore(store, {
+      userId: unlockedUser.id,
+      title: 'Tài khoản đã được mở khóa',
+      message: 'Quản trị viên đã mở khóa tài khoản của bạn và đặt lại số lần vi phạm về 0. Bạn có thể đặt hàng bình thường.',
+      type: 'alert',
+      severity: 'info',
+      audience: 'customer',
+    });
+    persistStore(store);
+    await unlockUserAccountMysql(unlockedUser.id);
+    auditAdminAction(req, 'UNLOCK_CUSTOMER_ACCOUNT', unlockedUser.id);
+
+    res.json({
+      ok: true,
+      user: unlockedUser,
+      message: `Đã mở khóa tài khoản ${unlockedUser.name} và đặt lại số lần vi phạm về 0.`,
+    });
   });
 
   // --- NHÓM 6: ĐO LƯỜNG THUẬT TOÁN A/B TESTING (/api/admin/ab-testing/*) ---
@@ -3131,7 +4006,19 @@ async function startServer() {
       for (const u of body.users as ManagedCustomerRecord[]) {
         if (!u || !u.id) continue;
         const prev = serverUserMap.get(u.id);
-        serverUserMap.set(u.id, prev ? { ...prev, ...u } : u);
+        serverUserMap.set(
+          u.id,
+          prev
+            ? {
+                ...prev,
+                ...u,
+                // Trạng thái tín nhiệm & khóa tài khoản luôn lấy server làm chuẩn
+                violationCount: prev.violationCount ?? 0,
+                accountStatus: prev.accountStatus ?? 'active',
+                status: prev.status ?? 'active',
+              }
+            : normalizeCustomerReputation(u)
+        );
       }
       store.users = Array.from(serverUserMap.values());
     }
@@ -4155,10 +5042,18 @@ async function startServer() {
       const userId = String(req.query.userId || '').trim();
       const sessionId = String(req.query.sessionId || '').trim();
       const parsedPrefs = parsePrefsParam(req.query.prefs);
+      const rawPriority = String(req.query.priority || '').trim();
+      const priorityDimension: TastePriorityDimension | undefined =
+        rawPriority === 'sweetness' ||
+        rawPriority === 'sourness' ||
+        rawPriority === 'caffeineStrength' ||
+        rawPriority === 'milkType'
+          ? rawPriority
+          : undefined;
 
       const rawLimit = Number(req.query.limit);
       const rawOffset = Number(req.query.offset);
-      const limit = Math.min(24, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10));
+      const limit = Math.min(16, Math.max(1, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 14));
       const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
 
       const isMember = Boolean(userId && !userId.startsWith('dau_sess_'));
@@ -4194,11 +5089,12 @@ async function startServer() {
       const experimentVariant = resolveExperimentVariant(actorId, isMember);
       const algorithmUsed = getAlgorithmForVariant(experimentVariant);
 
+      const bypassCache = Boolean(parsedPrefs || priorityDimension || req.query.refresh === '1');
       const cacheKey = `${actorId}|for_you|${experimentVariant}|${algorithmUsed}|${timeContext.period}|${isMember}|${resolvedTags.join(
         ','
-      )}|${JSON.stringify(resolvedPrefs || {})}|${limit}|${offset}`;
+      )}|${JSON.stringify(resolvedPrefs || {})}|${priorityDimension || ''}|${limit}|${offset}`;
 
-      const cachedEntry = recommendationCache.get(cacheKey);
+      const cachedEntry = bypassCache ? undefined : recommendationCache.get(cacheKey);
       if (cachedEntry && cachedEntry.expiry > Date.now()) {
         const cachedPayload = cachedEntry.data as { items?: Array<{ product?: Product }> };
         recordABImpression(
@@ -4234,12 +5130,16 @@ async function startServer() {
         userOrders,
         {
           timePeriod: timeContext.period,
+          priorityDimension,
+          randomizeTies: true,
         }
       );
 
+      // Giới hạn tuyển chọn tinh gọn 12–16 món phù hợp nhất (mặc định 14 món)
+      const curatedPool = ranked.slice(0, Math.min(14, ranked.length));
       const effectiveAlgoSettings = getEffectiveSettingsForABAlgorithm(algorithmUsed);
-      const total = ranked.length;
-      const pagedItems: ForYouRecommendationItem[] = ranked
+      const total = curatedPool.length;
+      const pagedItems: ForYouRecommendationItem[] = curatedPool
         .slice(offset, offset + limit)
         .map((r) => ({
           product: r.product,

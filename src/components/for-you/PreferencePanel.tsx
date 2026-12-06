@@ -5,7 +5,10 @@ import { MilkPreference, TastePreferences } from '../../types';
 interface PreferencePanelProps {
   preferences: TastePreferences;
   isSyncing?: boolean;
-  onDebouncedChange: (nextPreferences: TastePreferences) => void;
+  onDebouncedChange: (
+    nextPreferences: TastePreferences,
+    changedField?: keyof TastePreferences
+  ) => void;
 }
 
 const STRENGTH_LABELS: Record<number, string> = {
@@ -46,6 +49,7 @@ export const PreferencePanel: React.FC<PreferencePanelProps> = ({
   const [localPrefs, setLocalPrefs] = useState<TastePreferences>(preferences);
   const [status, setStatus] = useState<'idle' | 'waiting' | 'saved'>('idle');
   const isDirtyRef = useRef(false);
+  const lastChangedFieldRef = useRef<keyof TastePreferences | undefined>(undefined);
   const onDebouncedChangeRef = useRef(onDebouncedChange);
   onDebouncedChangeRef.current = onDebouncedChange;
 
@@ -60,9 +64,9 @@ export const PreferencePanel: React.FC<PreferencePanelProps> = ({
     setStatus('waiting');
     const timer = window.setTimeout(() => {
       isDirtyRef.current = false;
-      onDebouncedChangeRef.current(localPrefs);
+      onDebouncedChangeRef.current(localPrefs, lastChangedFieldRef.current);
       setStatus('saved');
-    }, 500);
+    }, 400);
     return () => {
       window.clearTimeout(timer);
     };
@@ -79,6 +83,7 @@ export const PreferencePanel: React.FC<PreferencePanelProps> = ({
     value: TastePreferences[K]
   ) => {
     isDirtyRef.current = true;
+    lastChangedFieldRef.current = key;
     setLocalPrefs((prev) => ({ ...prev, [key]: value }));
   };
 

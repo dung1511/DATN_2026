@@ -207,6 +207,24 @@ export interface Address {
   isDefault: boolean;
 }
 
+export type AccountStatus = 'active' | 'warning' | 'suspended';
+
+export type ViolationType =
+  | 'not_received'
+  | 'no_answer'
+  | 'cancelled_too_much'
+  | 'other';
+
+export interface ViolationLog {
+  id: number | string;
+  userId: string;
+  orderId?: string | null;
+  violationType: ViolationType | string;
+  note: string;
+  reportedBy?: string;
+  createdAt: string;
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -224,6 +242,8 @@ export interface UserProfile {
   onboardingCompleted?: boolean;
   isSignedIn: boolean;
   role?: 'customer' | 'staff' | 'admin';
+  violationCount?: number;
+  accountStatus?: AccountStatus;
 }
 
 export type CustomerSegmentType = 'new_user' | 'loyal_user' | 'inactive_user';
@@ -236,6 +256,8 @@ export interface ManagedCustomerRecord {
   tier: string;
   points: number;
   status: 'active' | 'locked';
+  violationCount?: number;
+  accountStatus?: AccountStatus;
   joinedDate: string;
   favoriteDrink: string;
   tasteTags?: string[];
@@ -416,5 +438,20 @@ export interface ABTestingStatsResponse {
   hasEnoughData: boolean;
 }
 
+export type NotificationType = 'order' | 'alert' | 'promo';
+export type NotificationSeverity = 'info' | 'warning' | 'danger';
+export type NotificationAudience = 'customer' | 'staff' | 'admin';
 
-
+export interface AppNotification {
+  id: number | string;
+  userId: string;
+  title: string;
+  message: string;
+  type: NotificationType;
+  severity?: NotificationSeverity;
+  audience?: NotificationAudience;
+  orderId?: string | null;
+  promoCode?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}

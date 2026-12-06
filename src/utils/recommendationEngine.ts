@@ -17,6 +17,8 @@ import {
   XaiReason,
 } from '../types';
 
+export type TastePriorityDimension = 'caffeineStrength' | 'sweetness' | 'sourness' | 'milkType';
+
 export const FLAVOR_PROFILES: FlavorProfile[] = [
   'Trái cây',
   'Trà nguyên bản',
@@ -358,33 +360,44 @@ export function buildUserTasteVector(
   user: UserProfile,
   userOrders: Order[],
   allProducts: Product[],
-  userInteractions: InteractionEvent[] = []
+  userInteractions: InteractionEvent[] = [],
+  priorityDimension?: TastePriorityDimension
 ): number[] {
   const vec = new Array<number>(VECTOR_LEN).fill(0);
   const prefs = user.tastePreferences;
 
+  const strengthBias = priorityDimension === 'caffeineStrength' ? 1.65 : 1.0;
+  const sweetBias = priorityDimension === 'sweetness' ? 1.65 : 1.0;
+  const sourBias = priorityDimension === 'sourness' ? 1.65 : 1.0;
+  const milkBias = priorityDimension === 'milkType' ? 1.65 : 1.0;
+
   if (prefs) {
-    vec[0] = prefs.caffeineStrength / 5;
-    vec[1] = prefs.sweetness / 5;
-    vec[2] = prefs.sourness / 5;
-    vec[3] = prefs.caffeineStrength <= 1 ? 0.12 : Math.min(1, prefs.caffeineStrength / 4.5);
-    vec[4 + MILK_INDEX[prefs.milkType]] += 0.9;
-    vec[15] = prefs.milkType === 'none' ? 0.2 : 0.78;
+    vec[0] = (prefs.caffeineStrength / 5) * strengthBias;
+    vec[1] = (prefs.sweetness / 5) * sweetBias;
+    vec[2] = (prefs.sourness / 5) * sourBias;
+    vec[3] =
+      (prefs.caffeineStrength <= 1 ? 0.12 : Math.min(1, prefs.caffeineStrength / 4.5)) *
+      strengthBias;
+    vec[4 + MILK_INDEX[prefs.milkType]] += 0.9 * milkBias;
+    vec[15] = (prefs.milkType === 'none' ? 0.2 : 0.78) * milkBias;
 
     // Gợi ý hương vị tự nhiên từ thanh trượt vị giác
     if (prefs.sourness >= 3) {
-      vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.9;
+      vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.9 * sourBias;
     }
     if (prefs.caffeineStrength >= 4) {
-      vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 0.65;
-      vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.55;
+      vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 0.65 * strengthBias;
+      vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.55 * strengthBias;
     }
     if (prefs.caffeineStrength <= 2 && prefs.milkType === 'none') {
       vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.75;
     }
     if (prefs.milkType === 'plant') {
-      vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.7;
+      vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.7 * milkBias;
       vec[7 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 0.5;
+    } else if (prefs.milkType === 'dairy') {
+      vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.45 * milkBias;
+      vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 0.35;
     }
   } else {
     vec[0] = 0.55;
@@ -397,40 +410,42 @@ export function buildUserTasteVector(
 
   const tagsJoined = (user.tasteTags || []).join(' ').toLowerCase();
 
-  if (tagsJoined.includes('ítđường') || tagsJoined.includes('ítngọt')) {
-    vec[1] = Math.min(vec[1], 0.32);
+  if (!prefs) {
+    if (tagsJoined.includes('ítđường') || tagsJoined.includes('ítngọt')) {
+      vec[1] = Math.min(vec[1], 0.32);
+    }
+    if (tagsJoined.includes('đậmvị')) {
+      vec[0] = Math.max(vec[0], 0.85);
+    }
   }
-  if (tagsJoined.includes('đậmvị')) {
-    vec[0] = Math.max(vec[0], 0.85);
-  }
-  if (tagsJoined.includes('khôngcaffeine')) {
+  if (tagsJoined.includes('khôngcaffeine') && (!prefs || prefs.caffeineStrength <= 2)) {
     vec[3] = 0.08;
     vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.75;
     vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.5;
   }
   if (tagsJoined.includes('tràtráicây')) {
-    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 1.15;
+    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 1.05;
   }
   if (tagsJoined.includes('thảomộc')) {
-    vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 1.0;
+    vec[7 + ALL_FLAVOR_INDEX['Thảo mộc']] += 0.95;
   }
   if (tagsJoined.includes('khôngsữabò') || tagsJoined.includes('thuầnchay')) {
-    vec[6] += 0.85; // plant milk
-    vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.85;
-    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.35;
+    vec[6] += 0.75; // plant milk
+    vec[7 + ALL_FLAVOR_INDEX['Sữa hạt']] += 0.75;
+    vec[7 + ALL_FLAVOR_INDEX['Trái cây']] += 0.3;
   }
   if (tagsJoined.includes('càphê')) {
-    vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 1.2;
-    vec[3] = 0.95;
+    vec[7 + ALL_FLAVOR_INDEX['Cà phê']] += 1.05;
+    if (!prefs) vec[3] = 0.95;
   }
   if (tagsJoined.includes('matcha') || tagsJoined.includes('cacao')) {
-    vec[7 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 1.15;
+    vec[7 + ALL_FLAVOR_INDEX['Cacao & Matcha']] += 1.05;
   }
   if (tagsJoined.includes('oolong')) {
-    vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.9;
+    vec[7 + ALL_FLAVOR_INDEX['Trà nguyên bản']] += 0.85;
   }
   if (tagsJoined.includes('bánhngọt')) {
-    vec[7 + ALL_FLAVOR_INDEX['Bánh ngọt']] += 0.75;
+    vec[7 + ALL_FLAVOR_INDEX['Bánh ngọt']] += 0.7;
   }
 
   // Implicit Feedback từ cả Đơn hàng + Nhật ký tương tác (view, click, add_to_cart, purchase)
@@ -465,8 +480,10 @@ export function buildUserTasteVector(
 
   if (totalImplicitWeight > 0) {
     for (let i = 0; i < VECTOR_LEN; i++) {
-      // Trộn 60% hồ sơ vị giác chủ động + 40% hành vi mua & tương tác thực tế
-      vec[i] = vec[i] * 0.6 + (historyVec[i] / totalImplicitWeight) * 0.4;
+      // Giữ thanh trượt vị giác chủ động chiếm ưu thế rõ rệt (85/15 trên các trục thanh trượt khi user kéo)
+      const isSliderAxis = i === 0 || i === 1 || i === 2 || i === 3 || (i >= 4 && i <= 6);
+      const profileWeight = prefs && isSliderAxis ? 0.85 : 0.6;
+      vec[i] = vec[i] * profileWeight + (historyVec[i] / totalImplicitWeight) * (1 - profileWeight);
     }
   } else if (
     !prefs &&
@@ -660,12 +677,16 @@ export function rankProductsForUser(
     excludeProductIdsForDiversity?: Set<string>;
     timePeriod?: TimeContextPeriod;
     includeDisliked?: boolean;
+    priorityDimension?: TastePriorityDimension;
+    randomizeTies?: boolean;
   }
 ): RankedProductResult[] {
   const actorId = user.id;
   const excludeDiversity = options?.excludeProductIdsForDiversity;
   const timePeriod = options?.timePeriod;
   const includeDisliked = Boolean(options?.includeDisliked);
+  const priorityDimension = options?.priorityDimension;
+  const randomizeTies = Boolean(options?.randomizeTies);
 
   const userInteractions = actorId
     ? allInteractions.filter((ev) => ev.user_id === actorId)
@@ -715,7 +736,13 @@ export function rankProductsForUser(
     };
   }
 
-  const userVec = buildUserTasteVector(effectiveUser, userOrders, products, userInteractions);
+  const userVec = buildUserTasteVector(
+    effectiveUser,
+    userOrders,
+    products,
+    userInteractions,
+    priorityDimension
+  );
 
   const userPurchaseCountMap = new Map<string, number>();
   for (const ord of userOrders) {
@@ -765,8 +792,28 @@ export function rankProductsForUser(
 
   const preferredMilk = effectiveUser.tastePreferences?.milkType;
 
+  const activePrefs = effectiveUser.tastePreferences;
+
+  // Hard Filtering các món lệch quá xa khẩu vị người dùng (chỉ loại hẳn khi vẫn còn >= 16 món đa dạng)
+  const isHardMismatchProduct = (product: Product): boolean => {
+    if (!activePrefs) return false;
+    const attr = getProductAttributes(product);
+    const prodSweet = product.sweetnessLevel ?? attr.sweetness;
+    const prodSour = getProductSourness(product, attr);
+    const prodStrength = product.caffeineScore ?? attr.strength;
+
+    if (activePrefs.sweetness <= 1 && prodSweet >= 4) return true;
+    if (activePrefs.sweetness >= 5 && prodSweet <= 1) return true;
+    if (activePrefs.caffeineStrength <= 1 && prodStrength >= 4 && product.category === 'drinks') {
+      return true;
+    }
+    if (activePrefs.sourness <= 1 && prodSour >= 4) return true;
+    if (activePrefs.sourness >= 5 && prodSour <= 1) return true;
+    return false;
+  };
+
   // Lọc bỏ các món đã dislike hoặc quá tương đồng với món bị dislike (cosine >= 0.9)
-  const candidateProducts = includeDisliked
+  const baseCandidates = includeDisliked
     ? products
     : products.filter((product) => {
         if (dislikedIds.has(product.id)) return false;
@@ -783,20 +830,34 @@ export function rankProductsForUser(
         return true;
       });
 
+  const nonMismatchCandidates = baseCandidates.filter((p) => !isHardMismatchProduct(p));
+  const applyHardExclusion = Boolean(activePrefs && nonMismatchCandidates.length >= 16);
+  const candidateProducts = applyHardExclusion ? nonMismatchCandidates : baseCandidates;
+
+  const sweetPriorityMult = priorityDimension === 'sweetness' ? 2.0 : 1.0;
+  const sourPriorityMult = priorityDimension === 'sourness' ? 2.0 : 1.0;
+  const strengthPriorityMult = priorityDimension === 'caffeineStrength' ? 2.0 : 1.0;
+  const milkPriorityMult = priorityDimension === 'milkType' ? 2.0 : 1.0;
+
   const rawResults: RankedProductResult[] = candidateProducts.map((product) => {
     const attr = getProductAttributes(product);
     const pVec = productToVector(product);
     let cosineScore = computeCosineSimilarity(userVec, pVec);
 
+    const prodSweet = product.sweetnessLevel ?? attr.sweetness;
+    const prodSour = getProductSourness(product, attr);
+    const prodStrength = product.caffeineScore ?? attr.strength;
+    const prodMilk = getProductMilkType(product, attr);
+
     if (wantsCaffeineFree && attr.hasCaffeine && product.category === 'drinks') {
-      cosineScore = Math.max(0.18, cosineScore * 0.45);
+      cosineScore = Math.max(0.16, cosineScore * 0.42);
     }
 
     // Phạt nhẹ nếu người dùng chọn Không sữa / Sữa hạt nhưng món chứa sữa bò
-    if (preferredMilk === 'none' && getProductMilkType(product, attr) === 'dairy') {
-      cosineScore = Math.max(0.25, cosineScore * 0.72);
-    } else if (preferredMilk === 'plant' && getProductMilkType(product, attr) === 'dairy') {
-      cosineScore = Math.max(0.3, cosineScore * 0.8);
+    if (preferredMilk === 'none' && prodMilk === 'dairy') {
+      cosineScore = Math.max(0.22, cosineScore * 0.68);
+    } else if (preferredMilk === 'plant' && prodMilk === 'dairy') {
+      cosineScore = Math.max(0.28, cosineScore * 0.78);
     }
 
     // Giảm điểm các món hơi giống nhóm sản phẩm user đã dislike (0.76 - 0.89)
@@ -818,19 +879,62 @@ export function rankProductsForUser(
 
     const timeContextMatch = timePeriod ? matchesTimeContextProduct(product, timePeriod) : false;
 
-    let hybridScore =
+    const baseHybrid =
       wContent * cosineScore + wCollab * collabScore + wBest * bestsellerScore;
+    let hybridScore = baseHybrid;
 
-    if (timeContextMatch) {
-      hybridScore += 0.16;
-      cosineScore = Math.min(0.99, cosineScore + 0.06);
+    if (activePrefs) {
+      const sweetDiff = Math.abs(activePrefs.sweetness - prodSweet);
+      const sourDiff = Math.abs(activePrefs.sourness - prodSour);
+      const strengthDiff = Math.abs(activePrefs.caffeineStrength - prodStrength);
+      const milkPenaltyPoints =
+        activePrefs.milkType === prodMilk
+          ? 0
+          : activePrefs.milkType === 'none' && prodMilk === 'dairy'
+          ? 24
+          : 12;
+
+      // HardPenalty = |user - prod| * 30 trên thang 100 điểm, nhân 2x nếu đang kéo đúng thanh trượt đó
+      const hardPenalty100 =
+        sweetDiff * 30 * sweetPriorityMult +
+        sourDiff * 24 * sourPriorityMult +
+        strengthDiff * 18 * strengthPriorityMult +
+        milkPenaltyPoints * milkPriorityMult;
+
+      const exactBonus100 =
+        (sweetDiff <= 1 ? (sweetDiff === 0 ? 18 : 8) * sweetPriorityMult : 0) +
+        (sourDiff <= 1 ? (sourDiff === 0 ? 16 : 7) * sourPriorityMult : 0) +
+        (strengthDiff <= 1 ? (strengthDiff === 0 ? 14 : 6) * strengthPriorityMult : 0) +
+        (activePrefs.milkType === prodMilk ? 14 * milkPriorityMult : 0);
+
+      const mismatchPenalty100 = isHardMismatchProduct(product) ? 75 : 0;
+      const timeBonus100 = timeContextMatch ? 10 : 0;
+      const composite100 = baseHybrid * 75 + exactBonus100 + timeBonus100 - hardPenalty100 - mismatchPenalty100;
+
+      // Chuyển đổi đơn điệu về khoảng dương (strictly > 0) để giữ thứ hạng chính xác và nhân Diversity an toàn
+      hybridScore = Math.exp(composite100 / 48);
+
+      // Cập nhật cosineScore / matchPercent phản ánh trực tiếp độ hợp gu theo thanh trượt
+      const weightedMaxDiff =
+        4 * sweetPriorityMult + 4 * sourPriorityMult + 4 * strengthPriorityMult + 2 * milkPriorityMult;
+      const weightedActualDiff =
+        sweetDiff * sweetPriorityMult +
+        sourDiff * sourPriorityMult +
+        strengthDiff * strengthPriorityMult +
+        (activePrefs.milkType === prodMilk ? 0 : activePrefs.milkType === 'none' && prodMilk === 'dairy' ? 2 : 1) *
+          milkPriorityMult;
+      const sliderFit = Math.max(0, 1 - weightedActualDiff / Math.max(1, weightedMaxDiff));
+      cosineScore = Math.min(0.99, Math.max(0.24, sliderFit * 0.72 + cosineScore * 0.34));
+    } else if (timeContextMatch) {
+      hybridScore += 0.12;
+      cosineScore = Math.min(0.99, cosineScore + 0.05);
     }
 
     if (wantsCaffeineFree && attr.hasCaffeine && product.category === 'drinks') {
-      hybridScore *= 0.25;
+      hybridScore *= 0.18;
     }
 
-    const matchPercent = Math.min(99, Math.max(42, Math.round(cosineScore * 100)));
+    const matchPercent = Math.min(99, Math.max(38, Math.round(cosineScore * 100)));
     const purchaseCountByUser = userPurchaseCountMap.get(product.id) || 0;
 
     let dynamicTag: DynamicCardTag = null;
@@ -872,18 +976,26 @@ export function rankProductsForUser(
     };
   });
 
-  // Sắp xếp thô kèm tie-breaker ổn định trước khi áp dụng Exponential Diversity Penalty
-  rawResults.sort(
-    (a, b) =>
+  // Sắp xếp thô kèm tie-breaker có kiểm soát trước khi áp dụng Diversity Interleaving
+  rawResults.sort((a, b) => {
+    const relDiff = Math.abs(b.hybridScore - a.hybridScore) / Math.max(1e-6, Math.max(b.hybridScore, a.hybridScore));
+    if (randomizeTies && relDiff <= 0.025) {
+      return Math.random() - 0.5;
+    }
+    return (
       b.hybridScore - a.hybridScore ||
       b.cosineScore - a.cosineScore ||
       a.product.id.localeCompare(b.product.id)
-  );
+    );
+  });
 
   const selected: RankedProductResult[] = [];
   const remaining = [...rawResults];
   const categoryCount = new Map<string, number>();
   const flavorCount = new Map<string, number>();
+  const subGroupCount = new Map<string, number>();
+  let prevSubGroup = '';
+  let prevStreak = 0;
 
   while (remaining.length > 0) {
     let bestIdx = 0;
@@ -896,21 +1008,33 @@ export function rankProductsForUser(
 
       if (!isPurchasedFamiliar) {
         const attr = getProductAttributes(cand.product);
+        const subGroup = cand.product.subCategory || attr.flavorProfile;
         const catCnt = categoryCount.get(cand.product.category) || 0;
         const flavCnt = flavorCount.get(attr.flavorProfile) || 0;
+        const subCnt = subGroupCount.get(subGroup) || 0;
 
-        // Exponential Diversity Penalty chỉ áp dụng cho món gợi ý mới:
-        // Món 1 giữ nguyên 100%, món 2 cùng nhóm giảm 10% (0.9x), món 3+ giảm 30% (0.7x * 0.85^(k-2))
+        // Exponential Diversity Penalty + Interleaving chống lặp liên tiếp quá nhiều món cùng nhóm
         const catMultiplier =
-          catCnt === 0 ? 1.0 : catCnt === 1 ? 0.9 : 0.7 * Math.pow(0.85, catCnt - 2);
+          catCnt === 0 ? 1.0 : catCnt === 1 ? 0.92 : 0.78 * Math.pow(0.86, catCnt - 2);
         const flavMultiplier =
-          flavCnt === 0 ? 1.0 : flavCnt === 1 ? 0.94 : 0.75 * Math.pow(0.85, flavCnt - 2);
-        adjusted = cand.hybridScore * catMultiplier * flavMultiplier;
+          flavCnt === 0 ? 1.0 : flavCnt === 1 ? 0.85 : 0.6 * Math.pow(0.74, flavCnt - 2);
+        const subMultiplier =
+          subCnt === 0 ? 1.0 : subCnt === 1 ? 0.84 : 0.56 * Math.pow(0.7, subCnt - 2);
+        const consecutivePenalty =
+          subGroup === prevSubGroup ? (prevStreak >= 2 ? 0.14 : 0.42) : 1.0;
+
+        adjusted =
+          cand.hybridScore * catMultiplier * flavMultiplier * subMultiplier * consecutivePenalty;
+      }
+
+      if (randomizeTies) {
+        adjusted *= 1 + (Math.random() - 0.5) * 0.03;
       }
 
       if (
         adjusted > bestAdjusted ||
-        (adjusted === bestAdjusted &&
+        (!randomizeTies &&
+          adjusted === bestAdjusted &&
           cand.product.id.localeCompare(remaining[bestIdx].product.id) < 0)
       ) {
         bestAdjusted = adjusted;
@@ -919,10 +1043,19 @@ export function rankProductsForUser(
     }
 
     const [chosen] = remaining.splice(bestIdx, 1);
+    const chosenAttr = getProductAttributes(chosen.product);
+    const chosenSubGroup = chosen.product.subCategory || chosenAttr.flavorProfile;
+    if (chosenSubGroup === prevSubGroup) {
+      prevStreak += 1;
+    } else {
+      prevSubGroup = chosenSubGroup;
+      prevStreak = 1;
+    }
+
     if (!excludeDiversity?.has(chosen.product.id)) {
-      const chosenAttr = getProductAttributes(chosen.product);
       categoryCount.set(chosen.product.category, (categoryCount.get(chosen.product.category) || 0) + 1);
       flavorCount.set(chosenAttr.flavorProfile, (flavorCount.get(chosenAttr.flavorProfile) || 0) + 1);
+      subGroupCount.set(chosenSubGroup, (subGroupCount.get(chosenSubGroup) || 0) + 1);
     }
     selected.push(chosen);
   }

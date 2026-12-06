@@ -15,10 +15,17 @@ CREATE TABLE IF NOT EXISTS `users` (
   `password_hash` VARCHAR(255) NOT NULL,
   `tier` VARCHAR(30) DEFAULT 'Thành viên mới',
   `points` INT DEFAULT 0,
+  `violation_count` INT DEFAULT 0,
+  `account_status` ENUM('active', 'warning', 'suspended') DEFAULT 'active',
   `taste_tags` JSON DEFAULT NULL,
   `taste_preferences` JSON DEFAULT NULL,
   `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Lệnh cập nhật nếu DB `datn` đã tạo trước đó (chạy trong phpMyAdmin):
+-- ALTER TABLE `users`
+--   ADD COLUMN `violation_count` INT DEFAULT 0 AFTER `points`,
+--   ADD COLUMN `account_status` ENUM('active', 'warning', 'suspended') DEFAULT 'active' AFTER `violation_count`;
 
 -- 2. Bảng Sản phẩm (Bổ sung thuộc tính số cho Content-based)
 CREATE TABLE IF NOT EXISTS `products` (
@@ -96,6 +103,37 @@ CREATE TABLE IF NOT EXISTS `algorithm_settings` (
   `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 7. Bảng Nhật ký vi phạm tín nhiệm (Bom hàng / Không nhận hàng)
+CREATE TABLE IF NOT EXISTS `violation_logs` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `user_id` VARCHAR(50) NOT NULL,
+  `order_id` VARCHAR(50) DEFAULT NULL,
+  `violation_type` VARCHAR(50) NOT NULL,
+  `note` TEXT,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_violation_user_id` (`user_id`),
+  INDEX `idx_violation_order_id` (`order_id`),
+  CONSTRAINT `fk_violation_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_violation_order` FOREIGN KEY (`order_id`) REFERENCES `orders`(`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 8. Bảng Trung tâm thông báo (Notification Center)
+CREATE TABLE IF NOT EXISTS `notifications` (
+  `id` INT AUTO_INCREMENT PRIMARY KEY,
+  `user_id` VARCHAR(50) NOT NULL,
+  `title` VARCHAR(180) NOT NULL,
+  `message` TEXT NOT NULL,
+  `type` ENUM('order', 'alert', 'promo') NOT NULL DEFAULT 'order',
+  `severity` ENUM('info', 'warning', 'danger') DEFAULT 'info',
+  `audience` ENUM('customer', 'staff', 'admin') DEFAULT 'customer',
+  `order_id` VARCHAR(50) DEFAULT NULL,
+  `promo_code` VARCHAR(50) DEFAULT NULL,
+  `is_read` BOOLEAN NOT NULL DEFAULT FALSE,
+  `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX `idx_notifications_user_read` (`user_id`, `is_read`),
+  INDEX `idx_notifications_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Cấu hình mặc định ban đầu (Đã sửa lỗi xuống dòng JSON 'tasteMatch')
 INSERT INTO `algorithm_settings` (`id`, `content_weight`, `collab_weight`, `bestseller_weight`, `enabled_modules`)
 VALUES (1, 40, 40, 20, '{"bestSeller": true, "newArrivals": true, "tasteMatch": true, "memberFavorites": true, "perfectCombo": true}')
@@ -104,3 +142,4 @@ ON DUPLICATE KEY UPDATE
   `collab_weight` = VALUES(`collab_weight`),
   `bestseller_weight` = VALUES(`bestseller_weight`),
   `enabled_modules` = VALUES(`enabled_modules`);
+

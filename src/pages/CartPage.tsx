@@ -22,10 +22,18 @@ export interface GuestCheckoutReceipt {
 
 type DeliveryOptionId = 'priority' | 'fast' | 'saver' | 'scheduled';
 
+export interface CheckoutActionResult {
+  ok: boolean;
+  orderId?: string;
+  error?: string;
+  accountWarning?: string | null;
+}
+
 interface CartPageProps {
   user: UserProfile;
   cart: CartItem[];
   addresses: Address[];
+  disableOrdering?: boolean;
   guestReceipt: GuestCheckoutReceipt | null;
   onDismissGuestReceipt: () => void;
   onUpdateQty: (cartKey: string, delta: number) => void;
@@ -46,7 +54,7 @@ interface CartPageProps {
     earnedPoints: number;
     deliverySpeedNote?: string;
     pointsUsed?: number;
-  }) => string | void;
+  }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
   onCheckoutGuestCreateMember: (payload: {
     guestName: string;
     guestPhone: string;
@@ -59,7 +67,7 @@ interface CartPageProps {
     total: number;
     earnedPoints: number;
     deliverySpeedNote?: string;
-  }) => string | void;
+  }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
   onCheckoutGuestOnly: (payload: {
     guestName: string;
     guestPhone: string;
@@ -68,7 +76,7 @@ interface CartPageProps {
     total: number;
     itemCount: number;
     deliverySpeedNote?: string;
-  }) => string | void;
+  }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
 }
 
 function isValidVnPhone(raw: string): boolean {
@@ -106,6 +114,7 @@ export const CartPage: React.FC<CartPageProps> = ({
   user,
   cart,
   addresses,
+  disableOrdering = false,
   guestReceipt,
   onDismissGuestReceipt,
   onUpdateQty,
@@ -154,15 +163,31 @@ export const CartPage: React.FC<CartPageProps> = ({
   const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
   const [simulatedAlertOpen, setSimulatedAlertOpen] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+
+  const isAccountSuspended = Boolean(
+    disableOrdering || (user.isSignedIn && user.accountStatus === 'suspended')
+  );
+  const violationCount = user.violationCount ?? 0;
+  const isAccountWarning = Boolean(
+    !isAccountSuspended &&
+      user.isSignedIn &&
+      (user.accountStatus === 'warning' || violationCount >= 1)
+  );
 
   useEffect(() => {
-    if (!simulatedAlertOpen || !createdOrderId || !onOpenActivity) return;
+    setCheckoutError(null);
+  }, [cart.length, user.accountStatus, guestPhone]);
+
+  useEffect(() => {
+    if (!simulatedAlertOpen || !createdOrderId || !onOpenActivity || !user.isSignedIn) return;
     const timer = window.setTimeout(() => {
       setSimulatedAlertOpen(false);
       onOpenActivity(createdOrderId);
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [createdOrderId, onOpenActivity, simulatedAlertOpen]);
+  }, [createdOrderId, onOpenActivity, simulatedAlertOpen, user.isSignedIn]);
 
   useEffect(() => {
     if (defaultAddr && !addresses.some((a) => a.id === selectedAddressId)) {
@@ -259,6 +284,7 @@ export const CartPage: React.FC<CartPageProps> = ({
   };
 
   const handleGuestPayClick = () => {
+    setCheckoutError(null);
     const nextErr: { name?: string; phone?: string; address?: string } = {};
     if (guestName.trim().length < 2) {
       nextErr.name = 'Vui lòng nhập họ và tên người nhận.';
@@ -277,6 +303,27 @@ export const CartPage: React.FC<CartPageProps> = ({
     setLoyaltyModalOpen(true);
   };
 
+  const applyCheckoutResult = (res: CheckoutActionResult | string | void) => {
+    if (typeof res === 'string') {
+      setCreatedOrderId(res);
+      setSimulatedAlertOpen(true);
+      return;
+    }
+    if (!res) {
+      setSimulatedAlertOpen(true);
+      return;
+    }
+    if (!res.ok) {
+      setCheckoutError(
+        res.error ||
+          'Tài khoản của bạn đã bị khóa do vi phạm chính sách nhận hàng nhiều lần. Vui lòng liên hệ hotline để được hỗ trợ.'
+      );
+      return;
+    }
+    if (res.orderId) setCreatedOrderId(res.orderId);
+    setSimulatedAlertOpen(true);
+  };
+
   // Gợi ý "Thường được đặt cùng" từ file cấu hình trung tâm customizationSuggestions.ts
   const {
     config: activeSuggestionConfig,
@@ -286,6 +333,25 @@ export const CartPage: React.FC<CartPageProps> = ({
 
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 relative">
+      {isAccountSuspended && (
+        <div
+          role="alert"
+          className="rounded-3xl border border-[#F5B5B0] bg-[#FDECEC] p-5 sm:p-6 flex items-start gap-3.5 text-[#912018]"
+        >
+          <span className="material-symbols-outlined text-[24px] text-[#C93B32] shrink-0 mt-0.5">
+            block
+          </span>
+          <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
+            <p className="font-bold text-sm sm:text-base">
+              Tài khoản của bạn đang bị khóa đặt hàng
+            </p>
+            <p>
+              Tài khoản của bạn đã bị khóa do vi phạm chính sách nhận hàng nhiều lần. Vui lòng liên hệ hotline{' '}
+              <strong className="font-mono-num">1900 6868</strong> để được hỗ trợ mở khóa.
+            </p>
+          </div>
+        </div>
+      )}
       {/* Guest Order Completed Receipt Notice */}
       {guestReceipt && cart.length === 0 && (
         <div className="bg-zen-beige rounded-3xl p-7 sm:p-9 border border-pastel-sage/50 shadow-zen space-y-4">
@@ -594,15 +660,17 @@ export const CartPage: React.FC<CartPageProps> = ({
                       </p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onQuickAdd(p)}
-                      className="w-9 h-9 rounded-full bg-white border border-[#00b14f] text-[#00b14f] hover:bg-[#00b14f] hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-xs"
-                      aria-label={`Thêm ${p.name}`}
-                      title={`Chọn & thêm ${p.name}`}
-                    >
-                      <span className="material-symbols-outlined text-[19px]">add</span>
-                    </button>
+                    {!isAccountSuspended && (
+                      <button
+                        type="button"
+                        onClick={() => onQuickAdd(p)}
+                        className="w-9 h-9 rounded-full bg-white border border-[#00b14f] text-[#00b14f] hover:bg-[#00b14f] hover:text-white flex items-center justify-center transition-colors cursor-pointer shrink-0 shadow-xs"
+                        aria-label={`Thêm ${p.name}`}
+                        title={`Chọn & thêm ${p.name}`}
+                      >
+                        <span className="material-symbols-outlined text-[19px]">add</span>
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1275,39 +1343,77 @@ export const CartPage: React.FC<CartPageProps> = ({
                 </div>
               </div>
 
+              {isAccountWarning && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-[#F5C57B] bg-[#FFF8EB] p-3.5 text-xs text-[#7A4A0B] flex items-start gap-2.5 leading-relaxed"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-[#B76E00] shrink-0 mt-0.5">
+                    warning
+                  </span>
+                  <span>
+                    <strong>Lưu ý tín nhiệm:</strong> Bạn đã có{' '}
+                    <span className="font-mono-num font-bold">{violationCount || 1}</span> lần vi phạm chính sách nhận hàng. Tài khoản sẽ bị khóa nếu vi phạm lần thứ 3 — vui lòng giữ điện thoại và nhận hàng đúng hẹn.
+                  </span>
+                </div>
+              )}
+
+              {checkoutError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] p-3.5 text-xs text-[#912018] flex items-start gap-2.5 leading-relaxed font-medium"
+                >
+                  <span className="material-symbols-outlined text-[18px] text-[#C93B32] shrink-0 mt-0.5">
+                    block
+                  </span>
+                  <span>{checkoutError}</span>
+                </div>
+              )}
+
               {/* 5. Nút Xác nhận đặt hàng (#00b14f) */}
-              {user.isSignedIn ? (
+              {isAccountSuspended ? (
+                <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3.5 text-center text-xs font-semibold text-[#912018]">
+                  Chức năng đặt hàng đang tạm khóa. Vui lòng liên hệ hotline 1900 6868.
+                </div>
+              ) : user.isSignedIn ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!selectedAddress) return;
-                    const newOrderId = onCheckoutMember({
-                      address: selectedAddress,
-                      paymentMethod,
-                      voucherCode: appliedVoucher || '',
-                      discount: totalDiscount,
-                      shippingFee,
-                      subtotal,
-                      total,
-                      earnedPoints,
-                      deliverySpeedNote: composedDeliveryNote,
-                      pointsUsed,
-                    });
-                    if (newOrderId) setCreatedOrderId(newOrderId);
-                    setSimulatedAlertOpen(true);
+                  disabled={isSubmittingOrder}
+                  onClick={async () => {
+                    if (!selectedAddress || isSubmittingOrder) return;
+                    setCheckoutError(null);
+                    setIsSubmittingOrder(true);
+                    try {
+                      const res = await onCheckoutMember({
+                        address: selectedAddress,
+                        paymentMethod,
+                        voucherCode: appliedVoucher || '',
+                        discount: totalDiscount,
+                        shippingFee,
+                        subtotal,
+                        total,
+                        earnedPoints,
+                        deliverySpeedNote: composedDeliveryNote,
+                        pointsUsed,
+                      });
+                      applyCheckoutResult(res);
+                    } finally {
+                      setIsSubmittingOrder(false);
+                    }
                   }}
-                  className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <span>Xác nhận đặt hàng</span>
+                  <span>{isSubmittingOrder ? 'Đang gửi đơn...' : 'Xác nhận đặt hàng'}</span>
                   <span className="material-symbols-outlined text-[20px]">check_circle</span>
                 </button>
               ) : (
                 <button
                   type="button"
+                  disabled={isSubmittingOrder}
                   onClick={handleGuestPayClick}
-                  className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <span>Xác nhận đặt hàng</span>
+                  <span>{isSubmittingOrder ? 'Đang gửi đơn...' : 'Xác nhận đặt hàng'}</span>
                   <span className="material-symbols-outlined text-[20px]">check_circle</span>
                 </button>
               )}
@@ -1367,25 +1473,32 @@ export const CartPage: React.FC<CartPageProps> = ({
             <div className="flex flex-col gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => {
+                disabled={isSubmittingOrder}
+                onClick={async () => {
+                  if (isSubmittingOrder) return;
                   setLoyaltyModalOpen(false);
-                  const newOrderId = onCheckoutGuestCreateMember({
-                    guestName: guestName.trim(),
-                    guestPhone: guestPhone.replace(/[\s.-]/g, ''),
-                    guestStreet: guestAddress.trim(),
-                    paymentMethod,
-                    voucherCode: appliedVoucher || '',
-                    discount: totalDiscount,
-                    shippingFee,
-                    subtotal,
-                    total,
-                    earnedPoints,
-                    deliverySpeedNote: composedDeliveryNote,
-                  });
-                  if (newOrderId) setCreatedOrderId(newOrderId);
-                  setSimulatedAlertOpen(true);
+                  setCheckoutError(null);
+                  setIsSubmittingOrder(true);
+                  try {
+                    const res = await onCheckoutGuestCreateMember({
+                      guestName: guestName.trim(),
+                      guestPhone: guestPhone.replace(/[\s.-]/g, ''),
+                      guestStreet: guestAddress.trim(),
+                      paymentMethod,
+                      voucherCode: appliedVoucher || '',
+                      discount: totalDiscount,
+                      shippingFee,
+                      subtotal,
+                      total,
+                      earnedPoints,
+                      deliverySpeedNote: composedDeliveryNote,
+                    });
+                    applyCheckoutResult(res);
+                  } finally {
+                    setIsSubmittingOrder(false);
+                  }
                 }}
-                className="w-full py-3.5 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2"
+                className="w-full py-3.5 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
               >
                 <span className="material-symbols-outlined text-[18px]">person_add</span>
                 <span>Đồng ý &amp; Tạo tài khoản</span>
@@ -1393,21 +1506,28 @@ export const CartPage: React.FC<CartPageProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
+                disabled={isSubmittingOrder}
+                onClick={async () => {
+                  if (isSubmittingOrder) return;
                   setLoyaltyModalOpen(false);
-                  const newOrderId = onCheckoutGuestOnly({
-                    guestName: guestName.trim(),
-                    guestPhone: guestPhone.trim(),
-                    guestStreet: guestAddress.trim(),
-                    paymentMethod,
-                    total,
-                    itemCount: totalItemCount,
-                    deliverySpeedNote: composedDeliveryNote,
-                  });
-                  if (newOrderId) setCreatedOrderId(newOrderId);
-                  setSimulatedAlertOpen(true);
+                  setCheckoutError(null);
+                  setIsSubmittingOrder(true);
+                  try {
+                    const res = await onCheckoutGuestOnly({
+                      guestName: guestName.trim(),
+                      guestPhone: guestPhone.trim(),
+                      guestStreet: guestAddress.trim(),
+                      paymentMethod,
+                      total,
+                      itemCount: totalItemCount,
+                      deliverySpeedNote: composedDeliveryNote,
+                    });
+                    applyCheckoutResult(res);
+                  } finally {
+                    setIsSubmittingOrder(false);
+                  }
                 }}
-                className="w-full py-3 px-5 rounded-2xl border border-outline-variant text-on-surface-variant hover:text-espresso hover:bg-surface-container-lowest text-sm font-semibold transition-colors cursor-pointer"
+                className="w-full py-3 px-5 rounded-2xl border border-outline-variant text-on-surface-variant hover:text-espresso hover:bg-surface-container-lowest text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
               >
                 Bỏ qua &amp; Thanh toán bình thường
               </button>
@@ -1440,10 +1560,17 @@ export const CartPage: React.FC<CartPageProps> = ({
               </h3>
               <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
                 {createdOrderId ? (
-                  <>
-                    Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
-                    ({composedDeliveryNote}). Đang chuyển sang trang Theo dõi đơn...
-                  </>
+                  user.isSignedIn ? (
+                    <>
+                      Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
+                      ({composedDeliveryNote}). Đang chuyển sang trang Theo dõi đơn...
+                    </>
+                  ) : (
+                    <>
+                      Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
+                      ({composedDeliveryNote}). Thông tin đơn đã được lưu bên dưới.
+                    </>
+                  )
                 ) : (
                   <>Quán đang tiếp nhận đơn ({composedDeliveryNote}).</>
                 )}
@@ -1455,15 +1582,15 @@ export const CartPage: React.FC<CartPageProps> = ({
                 type="button"
                 onClick={() => {
                   setSimulatedAlertOpen(false);
-                  if (createdOrderId && onOpenActivity) {
+                  if (user.isSignedIn && createdOrderId && onOpenActivity) {
                     onOpenActivity(createdOrderId);
-                  } else {
+                  } else if (user.isSignedIn) {
                     onNavigate('activity');
                   }
                 }}
                 className="flex-1 py-3 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer"
               >
-                Theo dõi đơn realtime →
+                {user.isSignedIn ? 'Theo dõi đơn realtime →' : 'Xem biên nhận đơn →'}
               </button>
               <button
                 type="button"

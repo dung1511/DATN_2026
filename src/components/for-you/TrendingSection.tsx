@@ -7,6 +7,7 @@ import { SafeImage } from '../SafeImage';
 interface TrendingSectionProps {
   items: TrendingProductItem[];
   loading: boolean;
+  disableOrdering?: boolean;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
 }
@@ -14,6 +15,7 @@ interface TrendingSectionProps {
 export const TrendingSection: React.FC<TrendingSectionProps> = ({
   items,
   loading,
+  disableOrdering = false,
   onSelectProduct,
   onQuickAdd,
 }) => {
@@ -91,17 +93,19 @@ export const TrendingSection: React.FC<TrendingSectionProps> = ({
                     <span className="font-mono-num font-semibold text-espresso text-base">
                       {formatVnd(product.basePrice)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuickAdd(product);
-                      }}
-                      className="min-h-[40px] px-3.5 py-2 rounded-full bg-[#f5efe4] text-espresso hover:bg-[#2c4c35] hover:text-[#faf6ee] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-                    >
-                      <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>Thêm vào giỏ</span>
-                    </button>
+                    {!disableOrdering && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onQuickAdd(product);
+                        }}
+                        className="min-h-[40px] px-3.5 py-2 rounded-full bg-[#f5efe4] text-espresso hover:bg-[#2c4c35] hover:text-[#faf6ee] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                      >
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        <span>Thêm vào giỏ</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </article>

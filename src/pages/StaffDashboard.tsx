@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Order, OrderStatus, ScreenRoute, UserProfile } from '../types';
+import { AppNotification, Order, OrderStatus, ScreenRoute, UserProfile } from '../types';
 import { DAU_LOGO_URL } from '../data/dauData';
 import { SafeImage } from '../components/SafeImage';
 import { StaffOrderCard } from '../components/StaffOrderCard';
+import { ReportViolationModal } from '../components/ReportViolationModal';
+import { NotificationCenter } from '../components/NotificationCenter';
 
 interface StaffNotificationsState {
   pending: number;
@@ -10,6 +12,7 @@ interface StaffNotificationsState {
   total: number;
   baristaCount: number;
   deliveryCount: number;
+  cancelledCount?: number;
 }
 
 interface StaffDashboardProps {
@@ -24,6 +27,12 @@ interface StaffDashboardProps {
   onNavigate: (route: ScreenRoute) => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
+  appNotifications?: AppNotification[];
+  unreadNotificationCount?: number;
+  notificationsLoading?: boolean;
+  onMarkNotificationRead?: (id: number | string) => void;
+  onMarkAllNotificationsRead?: () => void;
+  onClickNotification?: (notif: AppNotification) => void;
 }
 
 const CANCEL_QUICK_REASONS = [
@@ -83,15 +92,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   onNavigate,
   onSignOut,
   onNotify,
+  appNotifications = [],
+  unreadNotificationCount = 0,
+  notificationsLoading = false,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onClickNotification,
 }) => {
-  const [activeTab, setActiveTab] = useState<'barista' | 'delivery'>('barista');
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [activeTab, setActiveTab] = useState<'barista' | 'delivery' | 'cancelled'>('barista');
+  const [orders, setOrders] = useState<Array<Order & { violationReported?: boolean }>>([]);
   const [notifications, setNotifications] = useState<StaffNotificationsState>({
     pending: 0,
     ready: 0,
     total: 0,
     baristaCount: 0,
     deliveryCount: 0,
+    cancelledCount: 0,
   });
   const [loading, setLoading] = useState(false);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
@@ -106,6 +122,9 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   // Modal hủy đơn an toàn cho iframe (thay window.prompt)
   const [cancelTargetOrder, setCancelTargetOrder] = useState<Order | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [violationTargetOrder, setViolationTargetOrder] = useState<
+    (Order & { violationReported?: boolean }) | null
+  >(null);
 
   // State đăng nhập / thiết lập mật khẩu Staff khi chưa có staffToken trong bộ nhớ
   const [staffPhone, setStaffPhone] = useState('0909999999');
@@ -131,7 +150,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
   }, [staffToken]);
 
   const fetchStaffData = useCallback(
-    async (tabToFetch: 'barista' | 'delivery', silent = false) => {
+    async (tabToFetch: 'barista' | 'delivery' | 'cancelled', silent = false) => {
       if (!staffToken) return;
       if (!silent) setLoading(true);
       try {
@@ -157,19 +176,21 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               ...prev,
               baristaCount: Number(ordersData.counts.barista ?? prev.baristaCount),
               deliveryCount: Number(ordersData.counts.delivery ?? prev.deliveryCount),
+              cancelledCount: Number(ordersData.counts.cancelled ?? prev.cancelledCount ?? 0),
             }));
           }
         }
 
         if (notifRes.ok) {
           const notifData = (await notifRes.json()) as StaffNotificationsState;
-          setNotifications({
+          setNotifications((prev) => ({
+            ...prev,
             pending: Number(notifData.pending || 0),
             ready: Number(notifData.ready || 0),
             total: Number(notifData.total || 0),
             baristaCount: Number(notifData.baristaCount || 0),
             deliveryCount: Number(notifData.deliveryCount || 0),
-          });
+          }));
 
           if (
             hasLoadedInitialRef.current &&
@@ -522,6 +543,18 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
               )}
             </div>
 
+            {onMarkNotificationRead && onMarkAllNotificationsRead && (
+              <NotificationCenter
+                notifications={appNotifications}
+                unreadCount={unreadNotificationCount}
+                loading={notificationsLoading}
+                userRole="staff"
+                onMarkAsRead={onMarkNotificationRead}
+                onMarkAllAsRead={onMarkAllNotificationsRead}
+                onNotificationClick={onClickNotification}
+              />
+            )}
+
             <button
               type="button"
               onClick={() => void fetchStaffData(activeTab, false)}
@@ -607,12 +640,37 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                 {notifications.deliveryCount}
               </span>
             </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'cancelled'}
+              onClick={() => setActiveTab('cancelled')}
+              className={`min-h-[44px] px-5 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer whitespace-nowrap flex items-center gap-2 ${
+                activeTab === 'cancelled'
+                  ? 'bg-[#B42318] text-white shadow-xs'
+                  : 'text-espresso hover:bg-white/70'
+              }`}
+            >
+              <span>⚠️ Đơn đã hủy</span>
+              <span
+                className={`font-mono-num px-2 py-0.5 rounded-md text-xs ${
+                  activeTab === 'cancelled'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-white text-espresso'
+                }`}
+              >
+                {notifications.cancelledCount ?? 0}
+              </span>
+            </button>
           </div>
 
           <p className="text-xs text-on-surface-variant">
             {activeTab === 'barista'
               ? 'Hiển thị đơn Chờ xác nhận · Đã xác nhận · Đang pha chế (tự làm mới mỗi 5 giây)'
-              : 'Hiển thị đơn Món đã xong · Đang giao · Đã đến nơi (tự làm mới mỗi 5 giây)'}
+              : activeTab === 'delivery'
+              ? 'Hiển thị đơn Món đã xong · Đang giao · Đã đến nơi (tự làm mới mỗi 5 giây)'
+              : 'Đơn đã hủy — nhân viên có thể báo cáo vi phạm bom hàng / không nghe máy'}
           </p>
         </div>
 
@@ -641,18 +699,26 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           <div className="bg-white border border-[#E4DDD0] rounded-2xl p-12 text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-[#FAF7F2] border border-[#E4DDD0] text-[#2C4C35] flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">
-                {activeTab === 'barista' ? 'local_cafe' : 'two_wheeler'}
+                {activeTab === 'barista'
+                  ? 'local_cafe'
+                  : activeTab === 'delivery'
+                  ? 'two_wheeler'
+                  : 'cancel'}
               </span>
             </div>
             <h2 className="font-display text-xl font-bold text-espresso">
               {activeTab === 'barista'
                 ? 'Hiện chưa có đơn hàng nào cần pha chế'
-                : 'Hiện chưa có đơn hàng nào sẵn sàng giao'}
+                : activeTab === 'delivery'
+                ? 'Hiện chưa có đơn hàng nào sẵn sàng giao'
+                : 'Chưa có đơn hàng nào bị hủy'}
             </h2>
             <p className="text-sm text-on-surface-variant max-w-md mx-auto">
               {activeTab === 'barista'
                 ? 'Khi khách đặt đơn mới, hệ thống sẽ tự động cập nhật tại đây và phát chuông thông báo.'
-                : 'Các đơn sau khi bấm "🍵 Món đã xong" ở tab Pha chế sẽ xuất hiện ngay tại đây.'}
+                : activeTab === 'delivery'
+                ? 'Các đơn sau khi bấm "🍵 Món đã xong" ở tab Pha chế sẽ xuất hiện ngay tại đây.'
+                : 'Các đơn bị hủy do sự cố hoặc khách từ chối nhận sẽ hiển thị tại đây để báo cáo vi phạm.'}
             </p>
           </div>
         ) : (
@@ -672,6 +738,7 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
                   setCancelTargetOrder(target);
                   setCancelReason('');
                 }}
+                onReportViolation={(target) => setViolationTargetOrder(target)}
               />
               ))}
           </div>
@@ -760,6 +827,22 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({
           </div>
         </div>
       )}
+
+      <ReportViolationModal
+        open={Boolean(violationTargetOrder)}
+        order={violationTargetOrder}
+        authToken={staffToken}
+        onClose={() => setViolationTargetOrder(null)}
+        onSuccess={({ orderId, message }) => {
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === orderId ? { ...o, violationReported: true } : o
+            )
+          );
+          onNotify(message);
+          void fetchStaffData(activeTab, true);
+        }}
+      />
     </div>
   );
 };

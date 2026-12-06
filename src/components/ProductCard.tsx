@@ -14,6 +14,7 @@ interface ProductCardProps {
   matchPercent?: number;
   badgeLabelOverride?: string | null;
   compact?: boolean;
+  disableOrdering?: boolean;
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({
@@ -26,6 +27,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   matchPercent,
   badgeLabelOverride,
   compact = false,
+  disableOrdering = false,
 }) => {
   const primaryGroups =
     product.subCategories && product.subCategories.length > 0
@@ -164,18 +166,20 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onQuickAdd(product);
-            }}
-            className="px-3 py-1.5 rounded-full border border-[#7FA882] bg-[#FBF9F5] text-[#2c4c35] hover:bg-[#7FA882] hover:text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
-            aria-label={`Thêm ${product.name} vào giỏ`}
-          >
-            <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
-            <span>Thêm vào giỏ</span>
-          </button>
+          {!disableOrdering && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickAdd(product);
+              }}
+              className="px-3 py-1.5 rounded-full border border-[#7FA882] bg-[#FBF9F5] text-[#2c4c35] hover:bg-[#7FA882] hover:text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+              aria-label={`Thêm ${product.name} vào giỏ`}
+            >
+              <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
+              <span>Thêm vào giỏ</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

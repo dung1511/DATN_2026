@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState, useEffect } from 'react';
 import {
   AlgorithmSettings,
+  AppNotification,
   CustomerSegmentType,
   FlavorProfile,
   InteractionEvent,
@@ -13,6 +14,7 @@ import {
   ProductCategory,
   ScreenRoute,
   UserProfile,
+  ViolationLog,
 } from '../types';
 import {
   AnalyticsPeriodFilter,
@@ -35,6 +37,8 @@ import { SafeImage } from '../components/SafeImage';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { ORDER_STATUS_META } from '../utils/orderStatus';
 import { ABTestingDashboard } from '../components/admin/ABTestingDashboard';
+import { ReportViolationModal } from '../components/ReportViolationModal';
+import { NotificationCenter } from '../components/NotificationCenter';
 
 type AdminTab =
   | 'overview'
@@ -68,6 +72,12 @@ interface AdminPageProps {
   onNavigate: (route: ScreenRoute) => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
+  notifications?: AppNotification[];
+  unreadNotificationCount?: number;
+  notificationsLoading?: boolean;
+  onMarkNotificationRead?: (id: number | string) => void;
+  onMarkAllNotificationsRead?: () => void;
+  onClickNotification?: (notif: AppNotification) => void;
 }
 
 const PERIOD_LABELS: Record<AnalyticsPeriodFilter, string> = {
@@ -130,6 +140,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onNavigate,
   onSignOut,
   onNotify,
+  notifications = [],
+  unreadNotificationCount = 0,
+  notificationsLoading = false,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onClickNotification,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [period, setPeriod] = useState<AnalyticsPeriodFilter>('this_month');
@@ -195,11 +211,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   // Customer Management State
   const [customerSearch, setCustomerSearch] = useState('');
   const [customerSegment, setCustomerSegment] = useState<
-    'all' | CustomerSegmentType | 'locked'
+    'all' | CustomerSegmentType | 'warning' | 'locked'
   >('all');
   const [inspectingCustomerPhone, setInspectingCustomerPhone] = useState<string | null>(
     null
   );
+  const [serverCustomersById, setServerCustomersById] = useState<
+    Record<string, ManagedCustomerRecord>
+  >({});
+  const [unlockingUserId, setUnlockingUserId] = useState<string | null>(null);
+  const [inspectedViolations, setInspectedViolations] = useState<{
+    loading: boolean;
+    logs: ViolationLog[];
+  }>({ loading: false, logs: [] });
 
   // Order Management State
   const [orderStatusFilter, setOrderStatusFilter] = useState<
@@ -207,9 +231,53 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [inspectingOrder, setInspectingOrder] = useState<Order | null>(null);
+  const [violationTargetOrder, setViolationTargetOrder] = useState<Order | null>(null);
+  const [reportedOrderIds, setReportedOrderIds] = useState<Record<string, boolean>>({});
   const [incidentOrders, setIncidentOrders] = useState<Order[]>([]);
   const [incidentError, setIncidentError] = useState<string | null>(null);
   const [incidentClock, setIncidentClock] = useState(() => Date.now());
+
+  const fetchServerCustomers = useCallback(async () => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch('/api/admin/customers', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.customers)) {
+        const nextMap: Record<string, ManagedCustomerRecord> = {};
+        for (const c of data.customers as ManagedCustomerRecord[]) {
+          if (c?.id) nextMap[c.id] = c;
+        }
+        setServerCustomersById(nextMap);
+      }
+    } catch {
+      // ignore temporary network issues
+    }
+  }, [adminToken]);
+
+  const fetchServerOrdersMeta = useCallback(async () => {
+    if (!adminToken) return;
+    try {
+      const res = await fetch('/api/admin/orders', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.orders)) {
+        const nextReported: Record<string, boolean> = {};
+        for (const ord of data.orders as Array<Order & { violationReported?: boolean }>) {
+          if (ord.violationReported) {
+            nextReported[ord.id] = true;
+          }
+        }
+        setReportedOrderIds(nextReported);
+      }
+    } catch {
+      // ignore
+    }
+  }, [adminToken]);
 
   const fetchOrderIncidents = useCallback(async () => {
     if (!adminToken) {
@@ -239,12 +307,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   useEffect(() => {
     void fetchOrderIncidents();
+    void fetchServerCustomers();
+    void fetchServerOrdersMeta();
     const timer = window.setInterval(() => {
       setIncidentClock(Date.now());
       void fetchOrderIncidents();
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [fetchOrderIncidents]);
+  }, [fetchOrderIncidents, fetchServerCustomers, fetchServerOrdersMeta]);
+
+  useEffect(() => {
+    if (activeTab === 'customers') {
+      void fetchServerCustomers();
+    } else if (activeTab === 'orders') {
+      void fetchServerOrdersMeta();
+    }
+  }, [activeTab, fetchServerCustomers, fetchServerOrdersMeta]);
 
   // Lọc đơn hàng theo bộ lọc thời gian Admin chọn
   const filteredOrders = useMemo(
@@ -298,11 +376,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     [interactions, products, recPeriod, recModuleFilter, recSegmentFilter, allOrders, customers]
   );
 
-  // Danh sách khách hàng tổng hợp (kết hợp khách đã quản lý + khách phát sinh từ đơn hàng mới)
+  // Danh sách khách hàng tổng hợp (kết hợp khách đã quản lý + dữ liệu tín nhiệm từ server + khách phát sinh từ đơn hàng mới)
   const mergedCustomers = useMemo(() => {
     const map = new Map<string, ManagedCustomerRecord>();
     for (const c of customers) {
-      map.set(normalizePhoneDigits(c.phone), c);
+      const serverMatch = serverCustomersById[c.id];
+      map.set(normalizePhoneDigits(c.phone), serverMatch ? { ...c, ...serverMatch } : c);
+    }
+    for (const sc of Object.values(serverCustomersById)) {
+      const key = normalizePhoneDigits(sc.phone);
+      const existing = map.get(key);
+      map.set(key, existing ? { ...existing, ...sc } : sc);
     }
     for (const summary of Object.values(analytics.customerSummaries)) {
       if (!map.has(summary.phone)) {
@@ -314,6 +398,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           tier: summary.validOrders >= 2 ? 'Khách quay lại DAU' : 'Khách mua mới',
           points: Math.round(summary.totalSpent / 2000),
           status: 'active',
+          violationCount: 0,
+          accountStatus: 'active',
           joinedDate: summary.lastOrderDate.split('-').pop()?.trim() || 'Hôm nay',
           favoriteDrink: summary.reorderedItems[0]?.name || 'Đang cập nhật',
           tasteTags: ['#ÍtĐường', '#TràTráiCây'],
@@ -338,16 +424,85 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         segmentLabel: segInfo.label,
       };
     });
-  }, [customers, analytics.customerSummaries]);
+  }, [customers, serverCustomersById, analytics.customerSummaries]);
+
+  const handleUnlockCustomerAccount = useCallback(
+    async (record: ManagedCustomerRecord) => {
+      if (!adminToken) {
+        onNotify('Vui lòng đăng nhập quyền Quản trị viên để mở khóa tài khoản.');
+        return;
+      }
+      setUnlockingUserId(record.id);
+      try {
+        const res = await fetch(
+          `/api/admin/users/${encodeURIComponent(record.id)}/unlock`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${adminToken}`,
+            },
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.user) {
+          onNotify(data.error || 'Không thể mở khóa tài khoản khách hàng.');
+          return;
+        }
+        const unlocked = data.user as ManagedCustomerRecord;
+        setServerCustomersById((prev) => ({ ...prev, [unlocked.id]: unlocked }));
+        onUpdateCustomer(unlocked);
+        onNotify(data.message || `Đã mở khóa tài khoản ${unlocked.name}.`);
+      } catch {
+        onNotify('Không thể kết nối máy chủ để mở khóa tài khoản.');
+      } finally {
+        setUnlockingUserId(null);
+      }
+    },
+    [adminToken, onNotify, onUpdateCustomer]
+  );
+
+  useEffect(() => {
+    if (!inspectingCustomerPhone || !adminToken) {
+      setInspectedViolations({ loading: false, logs: [] });
+      return;
+    }
+    const matched = mergedCustomers.find(
+      (c) =>
+        normalizePhoneDigits(c.record.phone) ===
+        normalizePhoneDigits(inspectingCustomerPhone)
+    );
+    if (!matched) return;
+    setInspectedViolations({ loading: true, logs: [] });
+    fetch(`/api/admin/users/${encodeURIComponent(matched.record.id)}/violations`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        setInspectedViolations({
+          loading: false,
+          logs: Array.isArray(data?.violations) ? (data.violations as ViolationLog[]) : [],
+        });
+      })
+      .catch(() => setInspectedViolations({ loading: false, logs: [] }));
+  }, [inspectingCustomerPhone, adminToken, mergedCustomers]);
 
   const filteredCustomersList = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return mergedCustomers
       .filter(({ record, segment }) => {
-        if (customerSegment === 'locked' && record.status !== 'locked') return false;
+        const effectiveAccountStatus =
+          record.accountStatus || (record.status === 'locked' ? 'suspended' : 'active');
+        if (customerSegment === 'locked' && effectiveAccountStatus !== 'suspended') {
+          return false;
+        }
+        if (customerSegment === 'warning' && effectiveAccountStatus !== 'warning') {
+          return false;
+        }
         if (
           customerSegment !== 'all' &&
           customerSegment !== 'locked' &&
+          customerSegment !== 'warning' &&
           segment !== customerSegment
         ) {
           return false;
@@ -748,21 +903,34 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 <span className="font-semibold text-espresso">{activeTabLabel}</span>
               </div>
 
-              <div className="flex items-center gap-2 lg:hidden">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('home')}
-                  className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] text-xs font-semibold text-espresso cursor-pointer whitespace-nowrap"
-                >
-                  Cửa hàng
-                </button>
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-error border border-error/30 cursor-pointer whitespace-nowrap"
-                >
-                  Đăng xuất
-                </button>
+              <div className="flex items-center gap-2">
+                {onMarkNotificationRead && onMarkAllNotificationsRead && (
+                  <NotificationCenter
+                    notifications={notifications}
+                    unreadCount={unreadNotificationCount}
+                    loading={notificationsLoading}
+                    userRole="admin"
+                    onMarkAsRead={onMarkNotificationRead}
+                    onMarkAllAsRead={onMarkAllNotificationsRead}
+                    onNotificationClick={onClickNotification}
+                  />
+                )}
+                <div className="flex items-center gap-2 lg:hidden">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('home')}
+                    className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] text-xs font-semibold text-espresso cursor-pointer whitespace-nowrap"
+                  >
+                    Cửa hàng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-error border border-error/30 cursor-pointer whitespace-nowrap"
+                  >
+                    Đăng xuất
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2343,7 +2511,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       { id: 'loyal_user', label: 'User trung thành' },
                       { id: 'new_user', label: 'User mới' },
                       { id: 'inactive_user', label: 'User ít hoạt động' },
-                      { id: 'locked', label: 'Đang khóa' },
+                      { id: 'warning', label: 'Cảnh báo' },
+                      { id: 'locked', label: 'Đã khóa' },
                     ] as const
                   ).map((seg) => (
                     <button
@@ -2371,6 +2540,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         <th className="py-3 px-4">Phân khúc (Segment)</th>
                         <th className="py-3 px-4">Profile Gu</th>
                         <th className="py-3 px-4 text-right">Số đơn</th>
+                        <th className="py-3 px-4 text-center">Số lần vi phạm</th>
+                        <th className="py-3 px-4">Trạng thái</th>
                         <th className="py-3 px-4 text-right">Tổng chi tiêu</th>
                         <th className="py-3 px-4 text-right">Điểm</th>
                         <th className="py-3 px-4 text-right">Quản lý</th>
@@ -2385,13 +2556,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           reorderedItems,
                           segment,
                           segmentLabel,
-                        }) => (
+                        }) => {
+                          const vCount = Math.max(0, Number(record.violationCount ?? 0));
+                          const accStatus =
+                            record.accountStatus ||
+                            (record.status === 'locked' ? 'suspended' : 'active');
+                          const isSuspended = accStatus === 'suspended';
+                          const isWarning = accStatus === 'warning';
+
+                          return (
                           <tr key={record.id} className="hover:bg-[#FAF7F2]/80">
                             <td className="py-3 px-4">
                               <p className="font-semibold text-espresso">{record.name}</p>
                               <p className="font-mono-num text-xs text-on-surface-variant">
-                                {record.phone} ·{' '}
-                                {record.status === 'active' ? 'Hoạt động' : 'Tạm khóa'}
+                                {record.phone}
                               </p>
                             </td>
                             <td className="py-3 px-4 text-xs whitespace-nowrap">
@@ -2411,7 +2589,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               </p>
                             </td>
                             <td className="py-3 px-4 text-xs">
-                              <div className="flex flex-wrap gap-1 max-w-[230px]">
+                              <div className="flex flex-wrap gap-1 max-w-[210px]">
                                 {(record.tasteTags && record.tasteTags.length > 0
                                   ? record.tasteTags
                                   : ['#ChưaGắnGu']
@@ -2424,7 +2602,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                   </span>
                                 ))}
                               </div>
-                              <p className="text-[11px] text-on-surface-variant mt-1 truncate max-w-[230px]">
+                              <p className="text-[11px] text-on-surface-variant mt-1 truncate max-w-[210px]">
                                 Hay đặt:{' '}
                                 {reorderedItems.length > 0
                                   ? reorderedItems
@@ -2435,6 +2613,43 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             </td>
                             <td className="py-3 px-4 text-right font-mono-num font-bold text-espresso">
                               {validOrders}
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              <span
+                                className={`font-mono-num inline-flex items-center justify-center min-w-[2.25rem] px-2 py-0.5 rounded-md border text-xs font-bold tabular-nums ${
+                                  vCount >= 3
+                                    ? 'border-[#F5B5B0] bg-[#FDECEC] text-[#B42318]'
+                                    : vCount > 0
+                                    ? 'border-[#F5C57B] bg-[#FFF8EB] text-[#8A5100]'
+                                    : 'border-[#E4DDD0] bg-[#FAF7F2] text-on-surface-variant'
+                                }`}
+                              >
+                                {vCount}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              {isSuspended ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#F5B5B0] bg-[#FDECEC] text-[#B42318] text-xs font-semibold">
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    lock
+                                  </span>
+                                  <span>Đã khóa</span>
+                                </span>
+                              ) : isWarning ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#F5C57B] bg-[#FFF8EB] text-[#8A5100] text-xs font-semibold">
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    warning
+                                  </span>
+                                  <span>Cảnh báo</span>
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#CBE0CC] bg-[#E8EFE5] text-[#2C4C35] text-xs font-semibold">
+                                  <span className="material-symbols-outlined text-[15px]">
+                                    check_circle
+                                  </span>
+                                  <span>Hoạt động</span>
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-4 text-right font-mono-num font-bold text-primary whitespace-nowrap">
                               {formatVnd(totalSpent)}
@@ -2466,26 +2681,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                 >
                                   +50đ
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const nextStatus =
-                                      record.status === 'active' ? 'locked' : 'active';
-                                    onUpdateCustomer({ ...record, status: nextStatus });
-                                    onNotify(
-                                      nextStatus === 'locked'
-                                        ? `Đã tạm khóa tài khoản ${record.name}.`
-                                        : `Đã mở khóa tài khoản ${record.name}.`
-                                    );
-                                  }}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-semibold text-error hover:bg-error-container/35 cursor-pointer"
-                                >
-                                  {record.status === 'active' ? 'Khóa' : 'Mở khóa'}
-                                </button>
+                                {isSuspended && (
+                                  <button
+                                    type="button"
+                                    disabled={unlockingUserId === record.id}
+                                    onClick={() => void handleUnlockCustomerAccount(record)}
+                                    className="px-2.5 py-1 rounded-lg border border-[#7FA882] bg-[#E8EFE5] hover:bg-[#d7e6d2] text-[#2C4C35] text-xs font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                                  >
+                                    {unlockingUserId === record.id ? 'Đang mở...' : 'Mở khóa'}
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
-                        )
+                        );
+                        }
                       )}
                     </tbody>
                   </table>
@@ -2556,13 +2766,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           <th className="py-3 px-4">Chi tiết món</th>
                           <th className="py-3 px-4 text-right">Tổng tiền</th>
                           <th className="py-3 px-4">Trạng thái</th>
-                          <th className="py-3 px-4 text-right">Timeline</th>
+                          <th className="py-3 px-4 text-right">Thao tác</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F0EAE0] text-sm">
                         {filteredOrdersTable.map((order) => {
                           const meta =
                             ORDER_STATUS_META[order.status] || ORDER_STATUS_META.pending;
+                          const canReport =
+                            order.status === 'cancelled' || order.status === 'arrived';
+                          const alreadyReported = Boolean(
+                            reportedOrderIds[order.id] ||
+                              (order as Order & { violationReported?: boolean })
+                                .violationReported
+                          );
                           return (
                             <tr key={order.id} className="hover:bg-[#FAF7F2]/80">
                               <td className="py-3 px-4 font-mono-num font-bold text-espresso whitespace-nowrap">
@@ -2600,13 +2817,29 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                 )}
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => setInspectingOrder(order)}
-                                  className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] bg-[#FAF7F2] hover:bg-[#EFE9DD] text-xs font-semibold text-espresso cursor-pointer"
-                                >
-                                  Xem timeline
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  {canReport &&
+                                    (alreadyReported ? (
+                                      <span className="px-2.5 py-1.5 rounded-lg border border-[#E4DDD0] bg-[#FAF7F2] text-[11px] font-semibold text-on-surface-variant">
+                                        Đã báo vi phạm
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setViolationTargetOrder(order)}
+                                        className="px-2.5 py-1.5 rounded-lg border border-[#F5C57B] bg-[#FFF8EB] hover:bg-[#FEECC8] text-xs font-bold text-[#8A5100] cursor-pointer whitespace-nowrap"
+                                      >
+                                        Báo cáo vi phạm
+                                      </button>
+                                    ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectingOrder(order)}
+                                    className="px-3 py-1.5 rounded-lg border border-[#DFD7C8] bg-[#FAF7F2] hover:bg-[#EFE9DD] text-xs font-semibold text-espresso cursor-pointer whitespace-nowrap"
+                                  >
+                                    Xem timeline
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -2974,37 +3207,92 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     normalizePhoneDigits(inspectingCustomerPhone)
                 );
                 if (!matched) return null;
+                const vCount = Math.max(0, Number(matched.record.violationCount ?? 0));
+                const accStatus =
+                  matched.record.accountStatus ||
+                  (matched.record.status === 'locked' ? 'suspended' : 'active');
                 return (
-                  <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E4DDD0] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="font-bold text-sm text-espresso">
-                          {matched.record.name}
-                        </p>
-                        <p className="text-xs text-on-surface-variant">
-                          Phân khúc:{' '}
-                          <strong className="text-[#2C4C35]">
-                            {matched.segmentLabel}
-                          </strong>{' '}
-                          · Hạng: {matched.record.tier}
-                        </p>
-                      </div>
-                      <span className="font-mono-num text-xs font-bold text-primary">
-                        {matched.record.points} điểm DAU
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      <span className="text-xs font-semibold text-espresso mr-1">
-                        Profile Gu:
-                      </span>
-                      {(matched.record.tasteTags || ['#ChưaGắnGu']).map((t) => (
-                        <span
-                          key={t}
-                          className="px-2.5 py-0.5 rounded-md bg-white border border-[#DFD7C8] text-xs font-semibold text-[#2C4C35]"
-                        >
-                          {t}
+                  <div className="space-y-3">
+                    <div className="p-4 rounded-xl bg-[#FAF7F2] border border-[#E4DDD0] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-sm text-espresso">
+                            {matched.record.name}
+                          </p>
+                          <p className="text-xs text-on-surface-variant">
+                            Phân khúc:{' '}
+                            <strong className="text-[#2C4C35]">
+                              {matched.segmentLabel}
+                            </strong>{' '}
+                            · Hạng: {matched.record.tier}
+                          </p>
+                        </div>
+                        <span className="font-mono-num text-xs font-bold text-primary">
+                          {matched.record.points} điểm DAU
                         </span>
-                      ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-xs font-semibold text-espresso mr-1">
+                          Profile Gu:
+                        </span>
+                        {(matched.record.tasteTags || ['#ChưaGắnGu']).map((t) => (
+                          <span
+                            key={t}
+                            className="px-2.5 py-0.5 rounded-md bg-white border border-[#DFD7C8] text-xs font-semibold text-[#2C4C35]"
+                          >
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl border border-[#E4DDD0] bg-white space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-espresso">
+                          Hồ sơ tín nhiệm nhận hàng ({vCount} lần vi phạm)
+                        </p>
+                        {accStatus === 'suspended' && (
+                          <button
+                            type="button"
+                            disabled={unlockingUserId === matched.record.id}
+                            onClick={() => void handleUnlockCustomerAccount(matched.record)}
+                            className="px-3 py-1 rounded-lg border border-[#7FA882] bg-[#E8EFE5] text-[#2C4C35] text-xs font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Mở khóa tài khoản
+                          </button>
+                        )}
+                      </div>
+                      {inspectedViolations.loading ? (
+                        <p className="text-xs text-on-surface-variant">
+                          Đang tải lịch sử vi phạm...
+                        </p>
+                      ) : inspectedViolations.logs.length === 0 ? (
+                        <p className="text-xs text-[#2C4C35]">
+                          Tài khoản chưa có lịch sử vi phạm nhận hàng.
+                        </p>
+                      ) : (
+                        <ul className="space-y-1.5 text-xs">
+                          {inspectedViolations.logs.map((log) => (
+                            <li
+                              key={log.id}
+                              className="p-2.5 rounded-lg bg-[#FDECEC]/60 border border-[#F5B5B0] text-espresso"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-[#B42318]">
+                                  {log.violationType}
+                                  {log.orderId ? ` · ${log.orderId}` : ''}
+                                </span>
+                                <span className="font-mono-num text-[11px] text-on-surface-variant">
+                                  {new Date(log.createdAt).toLocaleString('vi-VN')}
+                                </span>
+                              </div>
+                              {log.note && (
+                                <p className="text-on-surface-variant mt-0.5">{log.note}</p>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
                     </div>
                   </div>
                 );
@@ -3091,6 +3379,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           </div>
         </div>
       )}
+
+      <ReportViolationModal
+        open={Boolean(violationTargetOrder)}
+        order={violationTargetOrder}
+        authToken={adminToken}
+        onClose={() => setViolationTargetOrder(null)}
+        onSuccess={({ orderId, user: updatedCustomer, message }) => {
+          setReportedOrderIds((prev) => ({ ...prev, [orderId]: true }));
+          setServerCustomersById((prev) => ({
+            ...prev,
+            [updatedCustomer.id]: updatedCustomer,
+          }));
+          onUpdateCustomer(updatedCustomer);
+          onNotify(message);
+        }}
+      />
     </div>
   );
 };

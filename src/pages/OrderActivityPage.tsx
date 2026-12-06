@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Order, ScreenRoute } from '../types';
+import { Order, ScreenRoute, UserProfile } from '../types';
 import { formatVnd } from '../data/dauData';
 import { SafeImage } from '../components/SafeImage';
 import { StatusTimeline } from '../components/StatusTimeline';
 import { isTerminalOrderStatus, ORDER_STATUS_META } from '../utils/orderStatus';
 
 interface OrderActivityPageProps {
+  user: UserProfile | null;
   orderId: string | null;
   fallbackOrders: Order[];
   onSelectOrderId: (id: string) => void;
@@ -13,34 +14,84 @@ interface OrderActivityPageProps {
   onNavigate: (route: ScreenRoute) => void;
 }
 
+function normalizePhone(phone?: string): string {
+  return String(phone || '').replace(/[\s.-]/g, '').trim();
+}
+
+function isOrderOwnedByUser(order: Order, user: UserProfile | null): boolean {
+  if (!user || !user.isSignedIn) return false;
+  if (user.role === 'admin' || user.role === 'staff') return true;
+  if (order.userId && user.id && order.userId === user.id) return true;
+  const userPhone = normalizePhone(user.phone);
+  const orderPhone = normalizePhone(order.recipientPhone);
+  return Boolean(userPhone && orderPhone && userPhone === orderPhone);
+}
+
 export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
+  user,
   orderId,
   fallbackOrders,
   onSelectOrderId,
   onSyncOrder,
   onNavigate,
 }) => {
+  const isAuthenticated = Boolean(user && user.isSignedIn);
+
+  const authorizedFallbackOrders = useMemo(
+    () => (isAuthenticated ? fallbackOrders.filter((o) => isOrderOwnedByUser(o, user)) : []),
+    [fallbackOrders, isAuthenticated, user]
+  );
+
   const [order, setOrder] = useState<Order | null>(() => {
-    if (!orderId) return fallbackOrders[0] || null;
+    if (!isAuthenticated) return null;
+    if (!orderId) return authorizedFallbackOrders[0] || null;
     const norm = orderId.replace(/^#/, '').toLowerCase();
     return (
-      fallbackOrders.find(
+      authorizedFallbackOrders.find(
         (o) =>
           o.id.toLowerCase() === orderId.toLowerCase() ||
           o.id.replace(/^#/, '').toLowerCase() === norm
       ) || null
     );
   });
-  const [recentOrders, setRecentOrders] = useState<Order[]>(fallbackOrders);
-  const [loading, setLoading] = useState(Boolean(orderId));
+  const [recentOrders, setRecentOrders] = useState<Order[]>(authorizedFallbackOrders);
+  const [loading, setLoading] = useState(Boolean(isAuthenticated && orderId));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [countdownRefetched, setCountdownRefetched] = useState<string | null>(null);
+  const [redirectCountdown, setRedirectCountdown] = useState(3);
 
-  const activeOrderId = orderId || order?.id || recentOrders[0]?.id || null;
+  const activeOrderId = isAuthenticated
+    ? orderId || order?.id || recentOrders[0]?.id || null
+    : null;
+
+  // Chốt chặn bảo vệ: xóa sạch state nhạy cảm & tự động chuyển hướng nếu chưa đăng nhập
+  useEffect(() => {
+    if (isAuthenticated) {
+      setRedirectCountdown(3);
+      return;
+    }
+    setOrder(null);
+    setRecentOrders([]);
+    setErrorMessage(null);
+    setLoading(false);
+
+    const interval = window.setInterval(() => {
+      setRedirectCountdown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    const redirectTimer = window.setTimeout(() => {
+      onNavigate('auth');
+    }, 3000);
+
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(redirectTimer);
+    };
+  }, [isAuthenticated, onNavigate]);
 
   const fetchOrderDetail = useCallback(
     async (targetId: string, silent = false) => {
+      if (!isAuthenticated) return;
       if (!silent) setLoading(true);
       try {
         const res = await fetch(
@@ -57,6 +108,12 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
         const data = await res.json();
         if (data.order) {
           const freshOrder = data.order as Order;
+          const isFallbackOwned = authorizedFallbackOrders.some((f) => f.id === freshOrder.id);
+          if (!isOrderOwnedByUser(freshOrder, user) && !isFallbackOwned) {
+            setOrder(null);
+            setErrorMessage('Bạn không có quyền xem chi tiết đơn hàng này.');
+            return;
+          }
           setOrder(freshOrder);
           setErrorMessage(null);
           onSyncOrder?.(freshOrder);
@@ -67,33 +124,39 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
         if (!silent) setLoading(false);
       }
     },
-    [onSyncOrder]
+    [authorizedFallbackOrders, isAuthenticated, onSyncOrder, user]
   );
 
-  // Tải danh sách đơn gần đây để người dùng có thể chuyển đổi nhanh giữa các đơn đang theo dõi
+  // Tải danh sách đơn gần đây thuộc về tài khoản đang đăng nhập
   useEffect(() => {
+    if (!isAuthenticated) return;
     fetch('/api/orders')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && Array.isArray(data.orders) && data.orders.length > 0) {
-          setRecentOrders(data.orders as Order[]);
-          if (!orderId && !order) {
-            setOrder(data.orders[0] as Order);
-            onSelectOrderId(data.orders[0].id);
+        if (data && Array.isArray(data.orders)) {
+          const ownedOrders = (data.orders as Order[]).filter((o) =>
+            isOrderOwnedByUser(o, user)
+          );
+          if (ownedOrders.length > 0) {
+            setRecentOrders(ownedOrders);
+            if (!orderId && !order) {
+              setOrder(ownedOrders[0]);
+              onSelectOrderId(ownedOrders[0].id);
+            }
           }
         }
       })
       .catch(() => undefined);
-  }, [onSelectOrderId, order, orderId]);
+  }, [isAuthenticated, onSelectOrderId, order, orderId, user]);
 
-  // Fetch ngay khi activeOrderId thay đổi
+  // Fetch ngay khi activeOrderId thay đổi (chỉ khi đã đăng nhập)
   useEffect(() => {
-    if (!activeOrderId) {
+    if (!isAuthenticated || !activeOrderId) {
       setLoading(false);
       return;
     }
     const norm = activeOrderId.replace(/^#/, '').toLowerCase();
-    const localMatch = fallbackOrders.find(
+    const localMatch = authorizedFallbackOrders.find(
       (o) =>
         o.id.toLowerCase() === activeOrderId.toLowerCase() ||
         o.id.replace(/^#/, '').toLowerCase() === norm
@@ -102,18 +165,18 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
       setOrder(localMatch);
     }
     void fetchOrderDetail(activeOrderId, false);
-  }, [activeOrderId, fallbackOrders, fetchOrderDetail]);
+  }, [activeOrderId, authorizedFallbackOrders, fetchOrderDetail, isAuthenticated]);
 
   // Polling realtime mỗi 3 giây khi đơn chưa kết thúc
   useEffect(() => {
-    if (!activeOrderId) return;
+    if (!isAuthenticated || !activeOrderId) return;
     if (order && isTerminalOrderStatus(order.status)) return;
 
     const timer = window.setInterval(() => {
       void fetchOrderDetail(activeOrderId, true);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [activeOrderId, fetchOrderDetail, order]);
+  }, [activeOrderId, fetchOrderDetail, isAuthenticated, order]);
 
   useEffect(() => {
     if (order?.status !== 'pending') return;
@@ -170,12 +233,53 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     Boolean(timeoutCancellationMessage?.toLowerCase().includes('tự động hủy'));
 
   const switchableOrders = useMemo(() => {
+    if (!isAuthenticated) return [];
     const map = new Map<string, Order>();
-    for (const o of [...recentOrders, ...fallbackOrders]) {
+    for (const o of [...recentOrders, ...authorizedFallbackOrders]) {
       if (!map.has(o.id)) map.set(o.id, o);
     }
     return Array.from(map.values()).slice(0, 6);
-  }, [fallbackOrders, recentOrders]);
+  }, [authorizedFallbackOrders, isAuthenticated, recentOrders]);
+
+  if (!isAuthenticated) {
+    return (
+      <div className="max-w-2xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
+        <div
+          className="bg-white border border-[#E4DDD0] rounded-3xl p-8 sm:p-10 text-center space-y-5 shadow-sm"
+          role="alert"
+        >
+          <div className="w-16 h-16 rounded-2xl bg-[#FAF7F2] border border-[#E4DDD0] text-[#2C4C35] flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-[32px]">lock</span>
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-espresso">
+              Vui lòng đăng nhập để xem chi tiết đơn hàng
+            </h1>
+            <p className="text-sm text-on-surface-variant max-w-md mx-auto">
+              Thông tin đơn hàng và tiến trình giao nhận được bảo vệ riêng tư cho từng tài khoản DAU Tea. Hệ thống sẽ tự động chuyển về trang Đăng nhập sau{' '}
+              <span className="font-mono-num font-bold text-espresso">{redirectCountdown}s</span>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('auth')}
+              className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-sm font-bold cursor-pointer"
+            >
+              Đăng nhập
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-sm font-semibold text-espresso cursor-pointer"
+            >
+              Về trang chủ
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">

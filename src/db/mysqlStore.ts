@@ -3,12 +3,17 @@ import mysql, { Pool, RowDataPacket } from 'mysql2/promise';
 import {
   ABAlgorithmType,
   ABTestingConfig,
+  AccountStatus,
   AlgorithmSettings,
+  AppNotification,
   ExperimentGroup,
   InteractionAction,
   InteractionEvent,
   InteractionSource,
   ManagedCustomerRecord,
+  NotificationAudience,
+  NotificationSeverity,
+  NotificationType,
   Order,
   OrderStatus,
   OrderTimelineEntry,
@@ -20,6 +25,7 @@ import {
   StaffRole,
   TastePreferences,
   UserProfile,
+  ViolationLog,
 } from '../types';
 import { PRODUCTS as DEFAULT_PRODUCTS } from '../data/dauData';
 import {
@@ -48,6 +54,8 @@ export interface MysqlLoadedState {
   abTestingConfig?: ABTestingConfig;
   staffMembers?: StaffMember[];
   promotions?: PromotionRecord[];
+  violationLogs?: ViolationLog[];
+  notifications?: AppNotification[];
 }
 
 let pool: Pool | null = null;
@@ -115,6 +123,8 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`password_hash\` VARCHAR(255) NOT NULL,
       \`tier\` VARCHAR(30) DEFAULT 'Thành viên mới',
       \`points\` INT DEFAULT 0,
+      \`violation_count\` INT DEFAULT 0,
+      \`account_status\` ENUM('active', 'warning', 'suspended') DEFAULT 'active',
       \`role\` ENUM('customer', 'staff', 'admin') DEFAULT 'customer',
       \`taste_tags\` JSON DEFAULT NULL,
       \`taste_preferences\` JSON DEFAULT NULL,
@@ -242,8 +252,45 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS \`violation_logs\` (
+      \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+      \`user_id\` VARCHAR(50) NOT NULL,
+      \`order_id\` VARCHAR(50) DEFAULT NULL,
+      \`violation_type\` VARCHAR(50) NOT NULL,
+      \`note\` TEXT,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX \`idx_violation_user_id\` (\`user_id\`),
+      INDEX \`idx_violation_order_id\` (\`order_id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.query(`
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id VARCHAR(50) NOT NULL,
+      title VARCHAR(180) NOT NULL,
+      message TEXT NOT NULL,
+      type ENUM('order', 'alert', 'promo') NOT NULL DEFAULT 'order',
+      severity ENUM('info', 'warning', 'danger') DEFAULT 'info',
+      audience ENUM('customer', 'staff', 'admin') DEFAULT 'customer',
+      order_id VARCHAR(50) DEFAULT NULL,
+      promo_code VARCHAR(50) DEFAULT NULL,
+      is_read BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_notifications_user_read (user_id, is_read),
+      INDEX idx_notifications_created (created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
   // Bổ sung cột mở rộng an toàn nếu user đã chạy script DDL gốc trong phpMyAdmin
-  await ensureColumn(dbPool, 'users', 'role', "`role` ENUM('customer', 'staff', 'admin') DEFAULT 'customer' AFTER `points`");
+  await ensureColumn(dbPool, 'notifications', 'severity', "`severity` ENUM('info', 'warning', 'danger') DEFAULT 'info' AFTER `type`");
+  await ensureColumn(dbPool, 'notifications', 'audience', "`audience` ENUM('customer', 'staff', 'admin') DEFAULT 'customer' AFTER `severity`");
+  await ensureColumn(dbPool, 'notifications', 'order_id', '`order_id` VARCHAR(50) DEFAULT NULL AFTER `audience`');
+  await ensureColumn(dbPool, 'notifications', 'promo_code', '`promo_code` VARCHAR(50) DEFAULT NULL AFTER `order_id`');
+  await ensureColumn(dbPool, 'users', 'violation_count', '`violation_count` INT DEFAULT 0 AFTER `points`');
+  await ensureColumn(dbPool, 'users', 'account_status', "`account_status` ENUM('active', 'warning', 'suspended') DEFAULT 'active' AFTER `violation_count`");
+  await ensureColumn(dbPool, 'users', 'role', "`role` ENUM('customer', 'staff', 'admin') DEFAULT 'customer' AFTER `account_status`");
   await ensureColumn(dbPool, 'users', 'experiment_group', "`experiment_group` ENUM('A', 'B', 'control') DEFAULT 'control' AFTER `role`");
   await ensureColumn(dbPool, 'users', 'taste_preferences', '`taste_preferences` JSON DEFAULT NULL AFTER `taste_tags`');
   await ensureColumn(dbPool, 'interactions', 'experiment_variant', "`experiment_variant` VARCHAR(20) DEFAULT 'control' AFTER `is_recommended`");
@@ -693,6 +740,12 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       row.taste_preferences,
       base?.tastePreferences
     );
+    const violationCount = Math.max(0, Number(row.violation_count ?? base?.violationCount ?? 0));
+    const rawAccountStatus = String(row.account_status || base?.accountStatus || 'active');
+    const accountStatus: AccountStatus =
+      rawAccountStatus === 'suspended' || rawAccountStatus === 'warning'
+        ? rawAccountStatus
+        : 'active';
     return {
       id,
       phone: String(row.phone),
@@ -700,7 +753,9 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       email: base?.email || 'member@dau.vn',
       tier: String(row.tier || base?.tier || 'Thành viên DAU Mới'),
       points: Number(row.points ?? 0),
-      status: base?.status || 'active',
+      violationCount,
+      accountStatus,
+      status: accountStatus === 'suspended' ? 'locked' : 'active',
       role: (row.role ? String(row.role) : base?.role || 'customer') as 'customer' | 'staff' | 'admin',
       experimentGroup: (
         row.experiment_group === 'A' || row.experiment_group === 'B'
@@ -875,6 +930,37 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
   }));
 
+  // 8. Violation Logs
+  const [violationRows] = await pool.query<RowDataPacket[]>(
+    'SELECT * FROM `violation_logs` ORDER BY `created_at` DESC LIMIT 1000'
+  );
+  const violationLogs: ViolationLog[] = violationRows.map((r) => ({
+    id: Number(r.id),
+    userId: String(r.user_id),
+    orderId: r.order_id ? String(r.order_id) : null,
+    violationType: String(r.violation_type),
+    note: String(r.note || ''),
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+  }));
+
+  // 9. Notifications
+  const [notifRows] = await pool.query<RowDataPacket[]>(
+    'SELECT * FROM `notifications` ORDER BY `created_at` DESC, `id` DESC LIMIT 500'
+  );
+  const notifications: AppNotification[] = notifRows.map((r) => ({
+    id: Number(r.id),
+    userId: String(r.user_id),
+    title: String(r.title),
+    message: String(r.message || ''),
+    type: (String(r.type || 'order') as NotificationType),
+    severity: (String(r.severity || 'info') as NotificationSeverity),
+    audience: (String(r.audience || 'customer') as NotificationAudience),
+    orderId: r.order_id ? String(r.order_id) : null,
+    promoCode: r.promo_code ? String(r.promo_code) : null,
+    isRead: Boolean(r.is_read),
+    createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+  }));
+
   return {
     connected: true,
     products: products.length > 0 ? products : seed.products,
@@ -885,6 +971,8 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
     abTestingConfig,
     staffMembers: staffMembers.length > 0 ? staffMembers : seed.staffMembers,
     promotions: promotions.length > 0 ? promotions : seed.promotions,
+    violationLogs,
+    notifications,
   };
 }
 
@@ -1668,5 +1756,198 @@ export async function queryABTestingStatsMysql(period: '7d' | '30d' | 'all'): Pr
   }
 }
 
+export async function upsertCustomerUserMysql(user: ManagedCustomerRecord): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    const passHash = hashPassword('DauTea@Member2025');
+    await pool.execute(
+      `INSERT INTO \`users\`
+       (\`id\`, \`phone\`, \`name\`, \`password_hash\`, \`tier\`, \`points\`, \`violation_count\`, \`account_status\`, \`role\`, \`taste_tags\`, \`taste_preferences\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+       \`name\` = VALUES(\`name\`),
+       \`tier\` = VALUES(\`tier\`),
+       \`points\` = VALUES(\`points\`),
+       \`taste_tags\` = COALESCE(VALUES(\`taste_tags\`), \`taste_tags\`),
+       \`taste_preferences\` = COALESCE(VALUES(\`taste_preferences\`), \`taste_preferences\`)`,
+      [
+        user.id,
+        user.phone.slice(0, 15),
+        user.name.slice(0, 100),
+        passHash,
+        (user.tier || 'Thành viên mới').slice(0, 30),
+        Number(user.points || 0),
+        Math.max(0, Number(user.violationCount || 0)),
+        user.accountStatus || 'active',
+        user.role || 'customer',
+        JSON.stringify(user.tasteTags || []),
+        user.tastePreferences ? JSON.stringify(user.tastePreferences) : null,
+      ]
+    );
+  } catch (err) {
+    console.warn(
+      '[MySQL] upsertCustomerUserMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
 
+export async function recordUserViolationMysql(params: {
+  userId: string;
+  orderId?: string | null;
+  violationType: string;
+  note: string;
+  nextViolationCount: number;
+  nextAccountStatus: AccountStatus;
+}): Promise<number | null> {
+  if (!pool || !isMysqlConnected) return null;
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.execute(
+      'UPDATE `users` SET `violation_count` = ?, `account_status` = ? WHERE `id` = ?',
+      [params.nextViolationCount, params.nextAccountStatus, params.userId]
+    );
+    const [res] = await conn.execute(
+      `INSERT INTO \`violation_logs\` (\`user_id\`, \`order_id\`, \`violation_type\`, \`note\`)
+       VALUES (?, ?, ?, ?)`,
+      [
+        params.userId,
+        params.orderId || null,
+        params.violationType.slice(0, 50),
+        params.note || '',
+      ]
+    );
+    await conn.commit();
+    const insertId = Number((res as { insertId?: number }).insertId || 0);
+    return insertId || null;
+  } catch (err) {
+    await conn.rollback();
+    console.warn(
+      '[MySQL] recordUserViolationMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function unlockUserAccountMysql(userId: string): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      "UPDATE `users` SET `account_status` = 'active', `violation_count` = 0 WHERE `id` = ?",
+      [userId]
+    );
+  } catch (err) {
+    console.warn(
+      '[MySQL] unlockUserAccountMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function getUserViolationLogsMysql(userId: string): Promise<ViolationLog[]> {
+  if (!pool || !isMysqlConnected || !userId) return [];
+  try {
+    const [rows] = await pool.query<RowDataPacket[]>(
+      'SELECT * FROM `violation_logs` WHERE `user_id` = ? ORDER BY `created_at` DESC LIMIT 50',
+      [userId]
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      userId: String(r.user_id),
+      orderId: r.order_id ? String(r.order_id) : null,
+      violationType: String(r.violation_type),
+      note: String(r.note || ''),
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+    }));
+  } catch (err) {
+    console.warn(
+      '[MySQL] getUserViolationLogsMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return [];
+  }
+}
+
+export async function insertNotificationMysql(params: {
+  userId: string;
+  title: string;
+  message: string;
+  type: NotificationType;
+  severity?: NotificationSeverity;
+  audience?: NotificationAudience;
+  orderId?: string | null;
+  promoCode?: string | null;
+  isRead?: boolean;
+  createdAt?: string;
+}): Promise<number | null> {
+  if (!pool || !isMysqlConnected) return null;
+  try {
+    const [res] = await pool.execute(
+      `INSERT INTO \`notifications\`
+       (\`user_id\`, \`title\`, \`message\`, \`type\`, \`severity\`, \`audience\`, \`order_id\`, \`promo_code\`, \`is_read\`, \`created_at\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        params.userId.slice(0, 50),
+        params.title.slice(0, 180),
+        params.message,
+        params.type,
+        params.severity || 'info',
+        params.audience || 'customer',
+        params.orderId || null,
+        params.promoCode || null,
+        Boolean(params.isRead),
+        params.createdAt ? new Date(params.createdAt) : new Date(),
+      ]
+    );
+    const insertId = Number((res as { insertId?: number }).insertId || 0);
+    return insertId || null;
+  } catch (err) {
+    console.warn(
+      '[MySQL] insertNotificationMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+    return null;
+  }
+}
+
+export async function markNotificationReadMysql(
+  notificationId: number | string
+): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  const numericId = Number(notificationId);
+  if (!Number.isFinite(numericId)) return;
+  try {
+    await pool.execute('UPDATE `notifications` SET `is_read` = TRUE WHERE `id` = ?', [
+      numericId,
+    ]);
+  } catch (err) {
+    console.warn(
+      '[MySQL] markNotificationReadMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function markAllNotificationsReadMysql(
+  userIds: string[],
+  audience: NotificationAudience
+): Promise<void> {
+  if (!pool || !isMysqlConnected || userIds.length === 0) return;
+  try {
+    const placeholders = userIds.map(() => '?').join(', ');
+    await pool.execute(
+      `UPDATE \`notifications\` SET \`is_read\` = TRUE WHERE \`audience\` = ? AND \`user_id\` IN (${placeholders})`,
+      [audience, ...userIds]
+    );
+  } catch (err) {
+    console.warn(
+      '[MySQL] markAllNotificationsReadMysql failed:',
+      err instanceof Error ? err.message : err
+    );
+  }
+}
 

@@ -10,9 +10,10 @@ import {
   TimeContextInfo,
   UserProfile,
 } from '../types';
-import { formatVnd, HERO_VISUAL_URL, PRODUCTS, STORY_IMAGES } from '../data/dauData';
+import { formatVnd, PRODUCTS, STORY_IMAGES } from '../data/dauData';
 import { DEFAULT_ALGORITHM_SETTINGS } from '../utils/recommendationEngine';
 import { SafeImage } from '../components/SafeImage';
+import { HeroBanner } from '../components/HeroBanner';
 
 interface GuestDiverseApiItem {
   product: Product;
@@ -73,6 +74,7 @@ interface HomePageProps {
   onAddPerfectCombo: (drink: Product, pastry: Product, bundlePrice: number) => void;
   onQuickAdd: (product: Product) => void;
   onOpenAuth: () => void;
+  disableOrdering?: boolean;
   onTrackInteraction?: (
     productId: string,
     action: InteractionAction,
@@ -80,9 +82,6 @@ interface HomePageProps {
     isRecommended: boolean
   ) => void;
 }
-
-const TEA_BAR_BG_URL =
-  'https://lh3.googleusercontent.com/aida-public/AB6AXuBm2NM1V7kX8UhwSPaxbQYG4wiSVbfi3OfNxSG7aZZJbExNpIrN62bhE7KZYuviCMk0fW1WDIHo6grBp2V_NBZ67csZfcX6yHu067wFnvYoQB8OUPlAXP89_yQB3LgUDeoUdrpWcX41jfKSS3dndDlQw2HOPPlDqKWmS1sxMofoT2eFOwbwyyF2tBZOSnbV7sgsN7G54XGfjGZsYlvm4x21y1xvc4UsuxFbXZpM-pE';
 
 export const HomePage: React.FC<HomePageProps> = ({
   products,
@@ -98,8 +97,12 @@ export const HomePage: React.FC<HomePageProps> = ({
   onAddPerfectCombo,
   onQuickAdd,
   onOpenAuth,
+  disableOrdering = false,
   onTrackInteraction,
 }) => {
+  const isOrderingDisabled = Boolean(
+    disableOrdering || (user.isSignedIn && user.accountStatus === 'suspended')
+  );
   const activeProducts = useMemo(
     () => (products || PRODUCTS).filter((p) => !p.isOutOfStock),
     [products]
@@ -359,182 +362,22 @@ export const HomePage: React.FC<HomePageProps> = ({
       </aside>
 
       {/* ===================================================================
-       * BAND 1: SHARED HERO SECTION (Adapts Copy for Guest vs Member)
+       * BAND 1: EDITORIAL ARTISAN FULL-WIDTH HERO BANNER
        * =================================================================== */}
-      <section
-        id="hero-section"
-        className="relative min-h-[90vh] lg:min-h-[95vh] w-full bg-espresso text-[#f7f1e5] overflow-hidden flex flex-col justify-between pt-28 pb-10 lg:pt-32 lg:pb-12"
-      >
-        <div className="absolute inset-0 pointer-events-none">
-          <SafeImage
-            src={TEA_BAR_BG_URL}
-            alt="Không gian thưởng trà thủ công DAU"
-            className="w-full h-full object-cover opacity-28 scale-105"
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                'radial-gradient(circle at 68% 54%, rgba(199, 139, 78, 0.24) 0%, rgba(25, 19, 16, 0.72) 45%, rgba(20, 14, 11, 0.96) 85%)',
-            }}
-          />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#140e0b]/95 via-[#191310]/70 to-transparent" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#140e0b] via-transparent to-[#140e0b]/60" />
-        </div>
-
-        <div className="relative z-10 max-w-[1320px] w-full mx-auto px-4 sm:px-6 lg:px-12 my-auto grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-6 items-center">
-          <div className="lg:col-span-5 flex flex-col items-start space-y-5 lg:pr-4">
-            {loadingRecommend && !homeData?.timeContext ? (
-              <div
-                aria-hidden="true"
-                className="h-8 w-72 max-w-full rounded-full bg-white/10 animate-pulse"
-              />
-            ) : homeData?.timeContext ? (
-              <div className="inline-flex flex-wrap items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#241b16]/85 border border-[#d69b5c]/35 text-xs text-[#f3e7d5]">
-                <span className="material-symbols-outlined text-[15px] text-[#d69b5c]">
-                  {homeData.timeContext.period === 'morning'
-                    ? 'wb_twilight'
-                    : homeData.timeContext.period === 'afternoon'
-                    ? 'wb_sunny'
-                    : homeData.timeContext.period === 'evening'
-                    ? 'partly_cloudy_day'
-                    : 'nights_stay'}
-                </span>
-                <span className="font-semibold text-[#e6c69f]">
-                  {homeData.timeContext.greeting}
-                </span>
-                <span className="text-white/30" aria-hidden="true">
-                  ·
-                </span>
-                <span className="text-[#cfc4b6]">{homeData.timeContext.subtitle}</span>
-              </div>
-            ) : null}
-
-            <span className="text-[11px] uppercase tracking-[0.26em] text-[#d69b5c] font-semibold">
-              {user.isSignedIn
-                ? `${user.tier} · ${user.points} điểm DAU`
-                : 'Trà Ủ Lạnh Thủ Công · Thảo Mộc Nguyên Bản'}
-            </span>
-
-            {user.isSignedIn ? (
-              <h1 className="font-display text-3xl sm:text-5xl xl:text-[3.35rem] font-bold tracking-tight leading-[1.12] text-[#faf4ea]">
-                Chào {shortName}! Hôm nay bạn muốn dùng lại món quen hay thử hương vị mới?
-              </h1>
-            ) : (
-              <h1 className="font-display text-4xl sm:text-5xl xl:text-[3.6rem] font-bold tracking-tight leading-[1.08] text-[#faf4ea]">
-                Hương vị tự nhiên,
-                <br />
-                trải nghiệm an yên.
-              </h1>
-            )}
-
-            <p className="font-prose text-sm sm:text-base text-[#cfc4b6] leading-relaxed max-w-md">
-              {user.isSignedIn
-                ? 'DAU đã ghi nhớ công thức ít ngọt yêu thích và chuẩn bị sẵn những hương vị mới hợp gu dành riêng cho bạn.'
-                : 'Chiết xuất chậm suốt 16 giờ từ búp trà vùng cao Việt Nam cùng trái cây vườn chín mọng — thanh lành, ít đường và trọn vẹn chiều sâu vị giác.'}
-            </p>
-
-            <div className="flex flex-wrap items-center gap-3.5 pt-2">
-              {user.isSignedIn ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => scrollToSection('member-favorites-section')}
-                    className="px-7 py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs sm:text-sm font-bold tracking-wide transition-all shadow-lg flex items-center gap-2 cursor-pointer"
-                  >
-                    <span>Gọi lại món quen</span>
-                    <span className="material-symbols-outlined text-[18px]">east</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('for-you')}
-                    className="px-5 py-3.5 rounded-2xl border border-white/25 text-[#efe6d8] text-xs sm:text-sm font-medium hover:border-[#d69b5c]/60 hover:text-[#e6c69f] transition-colors cursor-pointer"
-                  >
-                    Gợi ý theo ngữ cảnh
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => scrollToSection('guest-bestseller-section')}
-                    className="px-7 py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs sm:text-sm font-bold tracking-wide transition-all shadow-lg flex items-center gap-2 cursor-pointer"
-                  >
-                    <span>Khám phá Best-seller</span>
-                    <span className="material-symbols-outlined text-[18px]">east</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="px-5 py-3.5 rounded-2xl border border-white/25 text-[#efe6d8] text-xs sm:text-sm font-semibold hover:border-pastel-sage hover:text-pastel-sage transition-colors cursor-pointer"
-                  >
-                    Đăng nhập / Đăng ký
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="lg:col-span-7 relative flex flex-col items-center lg:items-end justify-center min-h-[360px] sm:min-h-[440px]">
-            <div className="w-full text-center lg:text-right select-none pointer-events-none z-0">
-              <span className="font-display font-bold uppercase tracking-tight text-[#f7f1e5]/90 block text-[3.4rem] sm:text-[5rem] lg:text-[6.2rem] xl:text-[7rem] leading-[0.88]">
-                Artisan
-              </span>
-              <span className="font-display font-bold uppercase tracking-tight text-[#e6c69f]/85 block text-[3.6rem] sm:text-[5.2rem] lg:text-[6.6rem] xl:text-[7.5rem] leading-[0.9]">
-                Trà DAU
-              </span>
-            </div>
-
-            <div
-              onClick={() => onSelectProduct('tra-dao-cam-sa')}
-              className="relative -mt-10 sm:-mt-14 lg:-mt-16 w-64 sm:w-80 lg:w-[22.5rem] aspect-square flex items-center justify-center cursor-pointer group z-10 animate-float-gentle"
-              title="Nhấn để xem Trà đào cam sả"
-            >
-              <div className="absolute inset-4 rounded-full bg-[#c78b4e]/25 blur-3xl group-hover:bg-[#d69b5c]/35 transition-all duration-500" />
-              <div className="relative w-full h-full rounded-full overflow-hidden ring-1 ring-[#e6c69f]/25 shadow-[0_32px_70px_rgba(0,0,0,0.65)]">
-                <SafeImage
-                  src={HERO_VISUAL_URL}
-                  alt="Trà thủ công DAU"
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#191310]/65 via-transparent to-transparent" />
-              </div>
-
-              <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap px-4 py-1.5 rounded-full bg-[#1f1713]/90 backdrop-blur-md border border-[#e6c69f]/30 text-[11px] text-[#f7f1e5] flex items-center gap-2 shadow-lg">
-                <span className="font-editorial italic text-sm text-[#e6c69f]">
-                  Signature Cold Brew
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-mono-num text-[#d69b5c]">50.000đ</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="relative z-10 max-w-[1320px] w-full mx-auto px-4 sm:px-6 lg:px-12 pt-8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-24 sm:w-36 h-[1px] bg-white/20 relative overflow-hidden">
-              <div className="absolute left-0 top-0 bottom-0 w-1/2 bg-[#d69b5c]" />
-            </div>
-            <span className="text-[11px] uppercase tracking-[0.22em] text-[#b5a99a] hidden sm:inline">
-              {user.isSignedIn ? 'Không gian Thành viên DAU' : 'Khám phá DAU Tea'}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              scrollToSection(
-                user.isSignedIn ? 'member-favorites-section' : 'guest-bestseller-section'
-              )
-            }
-            className="text-[11px] uppercase tracking-[0.24em] text-[#cfc4b6] hover:text-[#e6c69f] transition-colors flex items-center gap-2 cursor-pointer"
-          >
-            <span>Cuộn xuống</span>
-            <span className="material-symbols-outlined text-[16px]">south</span>
-          </button>
-        </div>
-      </section>
+      <HeroBanner
+        user={user}
+        shortName={shortName}
+        timeContext={homeData?.timeContext}
+        loadingTimeContext={loadingRecommend}
+        onExploreMenu={() => onNavigate('menu')}
+        onNavigateForYou={() => onNavigate('for-you')}
+        onScrollToPrimarySection={() =>
+          scrollToSection(
+            user.isSignedIn ? 'member-favorites-section' : 'guest-bestseller-section'
+          )
+        }
+        onOpenAuth={onOpenAuth}
+      />
 
       {!user.isSignedIn ? (
         /* =================================================================
@@ -610,17 +453,19 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <span className="font-mono-num text-base font-bold text-espresso">
                         {formatVnd(product.basePrice)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onQuickAdd(product);
-                        }}
-                        className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
-                        <span>Thêm vào giỏ</span>
-                      </button>
+                      {!isOrderingDisabled && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickAdd(product);
+                          }}
+                          className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
+                          <span>Thêm vào giỏ</span>
+                        </button>
+                      )}
                     </div>
                   </article>
                 ))}
@@ -696,18 +541,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <span className="font-mono-num text-base font-bold text-[#e6c69f]">
                         {formatVnd(product.basePrice)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onQuickAdd(product);
-                        }}
-                        className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        aria-label={`Thêm ${product.name} vào giỏ`}
-                      >
-                        <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
-                        <span>Thêm vào giỏ</span>
-                      </button>
+                      {!isOrderingDisabled && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onQuickAdd(product);
+                          }}
+                          className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                          aria-label={`Thêm ${product.name} vào giỏ`}
+                        >
+                          <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
+                          <span>Thêm vào giỏ</span>
+                        </button>
+                      )}
                     </div>
                   </article>
                 ))}
@@ -786,17 +633,19 @@ export const HomePage: React.FC<HomePageProps> = ({
                           <span className="font-mono-num text-base font-bold text-espresso">
                             {formatVnd(product.basePrice)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
-                              onQuickAdd(product);
-                            }}
-                            className="px-3.5 py-1.5 rounded-full border border-pastel-sage text-primary hover:bg-pastel-sage hover:text-[#132216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            Thêm vào giỏ
-                          </button>
+                          {!isOrderingDisabled && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                                onQuickAdd(product);
+                              }}
+                              className="px-3.5 py-1.5 rounded-full border border-pastel-sage text-primary hover:bg-pastel-sage hover:text-[#132216] text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Thêm vào giỏ
+                            </button>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -943,23 +792,25 @@ export const HomePage: React.FC<HomePageProps> = ({
 
                       <div className="pt-4 mt-5 border-t border-outline-variant/35 flex items-center justify-between gap-3">
                         <span className="text-[11px] text-on-surface-variant">Đúng gu đã lưu</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAddConfiguredProduct(product, {
-                              size: defaultSize?.label,
-                              ice: product.isDrinkCustomizable ? '30% đá' : undefined,
-                              sugar: product.isDrinkCustomizable ? '50% đường' : undefined,
-                              unitPrice,
-                              quantity: 1,
-                            });
-                          }}
-                          className="px-5 py-2.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <span className="material-symbols-outlined text-[16px]">bolt</span>
-                          <span>Gọi lại ngay</span>
-                        </button>
+                        {!isOrderingDisabled && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onAddConfiguredProduct(product, {
+                                size: defaultSize?.label,
+                                ice: product.isDrinkCustomizable ? '30% đá' : undefined,
+                                sugar: product.isDrinkCustomizable ? '50% đường' : undefined,
+                                unitPrice,
+                                quantity: 1,
+                              });
+                            }}
+                            className="px-5 py-2.5 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <span className="material-symbols-outlined text-[16px]">bolt</span>
+                            <span>Gọi lại ngay</span>
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -1047,18 +898,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                           <span className="font-mono-num text-base font-bold text-espresso">
                             {formatVnd(product.basePrice)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
-                              onQuickAdd(product);
-                            }}
-                            className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
-                            <span>Thêm vào giỏ</span>
-                          </button>
+                          {!isOrderingDisabled && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onTrackInteraction?.(product.id, 'click', 'home_recommend', true);
+                                onQuickAdd(product);
+                              }}
+                              className="px-3.5 py-2 rounded-full bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">add_shopping_cart</span>
+                              <span>Thêm vào giỏ</span>
+                            </button>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -1135,22 +988,24 @@ export const HomePage: React.FC<HomePageProps> = ({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAddPerfectCombo(
-                          memberPerfectCombo.drink,
-                          memberPerfectCombo.pastry,
-                          memberPerfectCombo.bundlePrice
-                        )
-                      }
-                      className="px-7 py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] font-bold text-sm transition-colors flex items-center gap-2 cursor-pointer"
-                    >
-                      <span className="material-symbols-outlined text-[19px]">
-                        add_shopping_cart
-                      </span>
-                      <span>Đặt Combo hoàn hảo</span>
-                    </button>
+                    {!isOrderingDisabled && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAddPerfectCombo(
+                            memberPerfectCombo.drink,
+                            memberPerfectCombo.pastry,
+                            memberPerfectCombo.bundlePrice
+                          )
+                        }
+                        className="px-7 py-3.5 rounded-2xl bg-pastel-sage hover:bg-pastel-sage-hover text-[#132216] font-bold text-sm transition-colors flex items-center gap-2 cursor-pointer"
+                      >
+                        <span className="material-symbols-outlined text-[19px]">
+                          add_shopping_cart
+                        </span>
+                        <span>Đặt Combo hoàn hảo</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

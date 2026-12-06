@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ScreenRoute, UserProfile } from '../types';
+import { AppNotification, ScreenRoute, UserProfile } from '../types';
 import { DAU_LOGO_URL } from '../data/dauData';
 import { SafeImage } from './SafeImage';
+import { NotificationCenter } from './NotificationCenter';
 
 interface NavbarProps {
   currentRoute: ScreenRoute;
@@ -12,7 +13,12 @@ interface NavbarProps {
   onOpenAuth: () => void;
   onSignOut: () => void;
   onOpenSideCart?: () => void;
-  onTriggerCrossSellPreview: () => void;
+  notifications: AppNotification[];
+  unreadNotificationCount: number;
+  notificationsLoading?: boolean;
+  onMarkNotificationRead: (id: number | string) => void;
+  onMarkAllNotificationsRead: () => void;
+  onClickNotification?: (notif: AppNotification) => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -24,7 +30,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenAuth,
   onSignOut,
   onOpenSideCart,
-  onTriggerCrossSellPreview,
+  notifications,
+  unreadNotificationCount,
+  notificationsLoading = false,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onClickNotification,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -139,20 +150,6 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           <button
             type="button"
-            onClick={onTriggerCrossSellPreview}
-            className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-              isHeroTransparent
-                ? 'text-[#e5dccf] hover:bg-white/10 hover:text-white'
-                : 'text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface'
-            }`}
-            title="Gợi ý cá nhân theo thời gian thực"
-            aria-label="Thông báo cá nhân"
-          >
-            <span className="material-symbols-outlined text-[21px]">notifications</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => (onOpenSideCart ? onOpenSideCart() : onNavigate('cart'))}
             className={`relative w-10 h-10 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               currentRoute === 'cart'
@@ -171,6 +168,17 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
             )}
           </button>
+
+          <NotificationCenter
+            notifications={notifications}
+            unreadCount={unreadNotificationCount}
+            loading={notificationsLoading}
+            isHeroTransparent={isHeroTransparent}
+            userRole={user.role}
+            onMarkAsRead={onMarkNotificationRead}
+            onMarkAllAsRead={onMarkAllNotificationsRead}
+            onNotificationClick={onClickNotification}
+          />
 
           {user.isSignedIn ? (
             <div className="relative ml-1" ref={dropdownRef}>

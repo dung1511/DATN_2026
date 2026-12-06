@@ -17,6 +17,7 @@ interface ProductCardWithXAIProps {
   product: Product;
   matchPercent: number;
   reasons: XaiReason[];
+  disableOrdering?: boolean;
   onSelectProduct: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
 }
@@ -47,6 +48,7 @@ export const ProductCardWithXAI: React.FC<ProductCardWithXAIProps> = ({
   product,
   matchPercent,
   reasons,
+  disableOrdering = false,
   onSelectProduct,
   onQuickAdd,
 }) => {
@@ -186,17 +188,19 @@ export const ProductCardWithXAI: React.FC<ProductCardWithXAIProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onQuickAdd(product);
-            }}
-            className="min-h-[40px] px-3.5 py-2 rounded-full bg-[#2c4c35] text-[#faf6ee] hover:bg-[#233d2a] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
-          >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span>Thêm vào giỏ</span>
-          </button>
+          {!disableOrdering && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuickAdd(product);
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-full bg-[#2c4c35] text-[#faf6ee] hover:bg-[#233d2a] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-xs"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Thêm vào giỏ</span>
+            </button>
+          )}
         </div>
       </div>
     </article>

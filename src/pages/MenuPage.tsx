@@ -45,6 +45,7 @@ interface MenuPageProps {
   onSelectProduct: (productId: string) => void;
   onOpenProductDetail?: (productId: string) => void;
   onQuickAdd: (product: Product) => void;
+  disableOrdering?: boolean;
   onTrackInteraction?: (
     productId: string,
     action: InteractionAction,
@@ -268,8 +269,12 @@ export const MenuPage: React.FC<MenuPageProps> = ({
   onSelectProduct,
   onOpenProductDetail,
   onQuickAdd,
+  disableOrdering = false,
   onTrackInteraction,
 }) => {
+  const isOrderingDisabled = Boolean(
+    disableOrdering || (user.isSignedIn && user.accountStatus === 'suspended')
+  );
   const activeProducts = useMemo(
     () => (products || PRODUCTS).filter((p) => !p.isOutOfStock),
     [products]
@@ -709,6 +714,57 @@ export const MenuPage: React.FC<MenuPageProps> = ({
               </button>
             )}
           </div>
+
+          {/* Thanh phân chia danh mục nhanh giúp tìm kiếm dễ dàng hơn */}
+          <nav
+            aria-label="Danh mục thực đơn nhanh"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-2"
+          >
+            <button
+              type="button"
+              onClick={handleReturnToOverview}
+              className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                !isCatalogView
+                  ? 'bg-[#191310] text-[#FAF6EE] shadow-sm'
+                  : 'bg-[#FFFDF9]/90 text-[#464039] border border-[#D9D0C3] hover:border-[#2C4C35] hover:text-[#191310]'
+              }`}
+            >
+              Bộ sưu tập nổi bật
+            </button>
+            {[
+              { label: 'Trà trái cây', cat: 'drinks' as ProductCategory, sub: 'Trà trái cây', icon: 'local_bar' },
+              { label: 'Trà sữa & Sữa hạt', cat: 'drinks' as ProductCategory, sub: 'Sữa hạt', icon: 'emoji_food_beverage' },
+              { label: 'Cà phê', cat: 'drinks' as ProductCategory, sub: 'Cà phê', icon: 'coffee' },
+              { label: 'Cacao & Matcha', cat: 'drinks' as ProductCategory, sub: 'Cacao & Matcha', icon: 'spa' },
+              { label: 'Trà nguyên bản', cat: 'drinks' as ProductCategory, sub: 'Trà nguyên bản', icon: 'eco' },
+              { label: 'Bánh ngọt', cat: 'pastries' as ProductCategory, sub: 'Tất cả', icon: 'bakery_dining' },
+              { label: 'Trà khô & Quà tặng', cat: 'tea-gifts' as ProductCategory, sub: 'Tất cả', icon: 'card_giftcard' },
+              { label: 'Phụ kiện', cat: 'accessories' as ProductCategory, sub: 'Tất cả', icon: 'local_cafe' },
+            ].map((item) => {
+              const isSelected =
+                isCatalogView &&
+                category === item.cat &&
+                (item.sub === 'Tất cả' ? subCategory === 'Tất cả' : subCategory === item.sub);
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => {
+                    setTagFilter('Tất cả');
+                    handleSetCategory(item.cat, true, item.sub);
+                  }}
+                  className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold whitespace-nowrap transition-all cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                    isSelected
+                      ? 'bg-[#2C4C35] text-[#FAF6EE] shadow-sm'
+                      : 'bg-[#FFFDF9]/90 text-[#464039] border border-[#D9D0C3] hover:border-[#2C4C35] hover:text-[#191310]'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[15px]">{item.icon}</span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </div>
       </section>
 
@@ -734,6 +790,7 @@ export const MenuPage: React.FC<MenuPageProps> = ({
             }
             items={primaryRecs}
             loading={primaryLoading}
+            disableOrdering={isOrderingDisabled}
             badgeMode={user.isSignedIn ? 'match' : 'bestseller'}
             actionLabel={user.isSignedIn && onNavigate ? 'Hồ sơ khẩu vị →' : undefined}
             onActionClick={user.isSignedIn && onNavigate ? () => onNavigate('for-you') : undefined}
@@ -790,6 +847,7 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                   theme={col.theme}
                   items={col.items}
                   totalInCollection={col.totalInCollection}
+                  disableOrdering={isOrderingDisabled}
                   onExploreCollection={() =>
                     handleSetCategory(col.category, true, col.presetSubCategory)
                   }
@@ -985,6 +1043,7 @@ export const MenuPage: React.FC<MenuPageProps> = ({
                       product={product}
                       badgeLabel={catalogBadge}
                       reasonLine={sortBy === 'recommended' ? rank?.reasonLine : undefined}
+                      disableOrdering={isOrderingDisabled}
                       onSelectProduct={handleSelectWithTracking}
                       onQuickAdd={handleQuickAddWithTracking}
                     />

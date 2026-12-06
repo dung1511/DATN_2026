@@ -17,6 +17,7 @@ interface SideCartDrawerProps {
   cart: CartItem[];
   lastAddedProduct: Product | null;
   lastAddedNote?: string | null;
+  disableOrdering?: boolean;
   onClose: () => void;
   onUpdateQty: (cartKey: string, delta: number) => void;
   onRemoveItem: (cartKey: string) => void;
@@ -32,6 +33,7 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
   cart,
   lastAddedProduct,
   lastAddedNote,
+  disableOrdering = false,
   onClose,
   onUpdateQty,
   onRemoveItem,
@@ -382,17 +384,19 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                               </p>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleQuickAddSuggested(product)}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
-                                isJustAdded
-                                  ? 'bg-[#7FA882] text-[#132216]'
-                                  : 'border border-[#7FA882] text-[#2c4c35] bg-white hover:bg-[#7FA882] hover:text-[#132216]'
-                              }`}
-                            >
-                              {isJustAdded ? '✓ Đã thêm' : '+ Thêm nhanh'}
-                            </button>
+                            {!disableOrdering && (
+                              <button
+                                type="button"
+                                onClick={() => handleQuickAddSuggested(product)}
+                                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
+                                  isJustAdded
+                                    ? 'bg-[#7FA882] text-[#132216]'
+                                    : 'border border-[#7FA882] text-[#2c4c35] bg-white hover:bg-[#7FA882] hover:text-[#132216]'
+                                }`}
+                              >
+                                {isJustAdded ? '✓ Đã thêm' : '+ Thêm nhanh'}
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -497,6 +501,12 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                 </span>
               </div>
 
+              {disableOrdering && (
+                <p className="text-[11px] font-semibold text-[#912018] bg-[#FDECEC] border border-[#F5B5B0] rounded-xl px-3 py-2 text-center">
+                  Tài khoản đang tạm khóa chức năng đặt hàng.
+                </p>
+              )}
+
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -510,12 +520,12 @@ export const SideCartDrawer: React.FC<SideCartDrawerProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={cart.length === 0}
+                  disabled={cart.length === 0 || disableOrdering}
                   onClick={() => {
                     onClose();
                     onCheckoutNow();
                   }}
-                  className="py-3 px-4 rounded-2xl bg-[#7FA882] hover:bg-[#6c9670] disabled:opacity-50 text-[#132216] text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-1"
+                  className="py-3 px-4 rounded-2xl bg-[#7FA882] hover:bg-[#6c9670] disabled:opacity-50 disabled:cursor-not-allowed text-[#132216] text-xs sm:text-sm font-bold shadow-sm transition-colors cursor-pointer flex items-center justify-center gap-1"
                 >
                   <span>Thanh toán ngay</span>
                   <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
