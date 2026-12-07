@@ -65,6 +65,8 @@ import { AdminPage } from './pages/AdminPage';
 import { StaffDashboard } from './pages/StaffDashboard';
 import { OrderActivityPage } from './pages/OrderActivityPage';
 import { SwipeCardsPage } from './pages/SwipeCardsPage';
+import { VnPaySandboxPage } from './pages/VnPaySandboxPage';
+import { VnPayResultPage } from './pages/VnPayResultPage';
 import { ORDER_STATUS_META } from './utils/orderStatus';
 
 const STORAGE_KEY = 'dau_tea_app_state_v3';
@@ -111,6 +113,7 @@ function getInitialMenuRouteFromUrl(): {
   route: ScreenRoute;
   category: 'all' | ProductCategory;
   activityOrderId: string | null;
+  trackingToken: string | null;
   productId: string | null;
 } {
   try {
@@ -127,46 +130,65 @@ function getInitialMenuRouteFromUrl(): {
         route: 'product',
         category: 'all',
         activityOrderId: null,
+        trackingToken: null,
         productId: decodedProductId,
       };
     }
     if (pathname.startsWith('/staff')) {
-      return { route: 'staff', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'staff', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/admin')) {
-      return { route: 'admin', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'admin', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/swipe')) {
-      return { route: 'swipe', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'swipe', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/for-you')) {
-      return { route: 'for-you', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'for-you', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/about')) {
-      return { route: 'about', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'about', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/contact')) {
-      return { route: 'contact', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'contact', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/cart')) {
-      return { route: 'cart', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'cart', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/auth')) {
-      return { route: 'auth', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'auth', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/account/orders')) {
-      return { route: 'account-orders', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'account-orders', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/account/addresses')) {
-      return { route: 'account-addresses', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'account-addresses', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
     }
     if (pathname.startsWith('/account')) {
-      return { route: 'account-profile', category: 'all', activityOrderId: null, productId: null };
+      return { route: 'account-profile', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
+    }
+    if (pathname.startsWith('/vnpay-sandbox')) {
+      return { route: 'vnpay-sandbox', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
+    }
+    if (pathname.startsWith('/payment/vnpay-return') || pathname.startsWith('/vnpay-return')) {
+      return { route: 'vnpay-return', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
+    }
+    if (pathname.startsWith('/track-order')) {
+      const rest = pathname.replace(/^\/track-order\/?/, '').trim();
+      const decoded = rest ? decodeURIComponent(rest) : null;
+      const token = params.get('token')?.trim() || null;
+      return {
+        route: 'track-order',
+        category: 'all',
+        activityOrderId: decoded,
+        trackingToken: token,
+        productId: null,
+      };
     }
     if (pathname.startsWith('/activity')) {
       const rest = pathname.replace(/^\/activity\/?/, '').trim();
       const decoded = rest ? decodeURIComponent(rest) : null;
-      return { route: 'activity', category: 'all', activityOrderId: decoded, productId: null };
+      return { route: 'activity', category: 'all', activityOrderId: decoded, trackingToken: null, productId: null };
     }
     const cat = params.get('category');
     const isValidCat =
@@ -176,13 +198,14 @@ function getInitialMenuRouteFromUrl(): {
         route: 'menu',
         category: isValidCat ? cat : 'all',
         activityOrderId: null,
+        trackingToken: null,
         productId: null,
       };
     }
   } catch {
     // ignore URL parsing errors
   }
-  return { route: 'home', category: 'all', activityOrderId: null, productId: null };
+  return { route: 'home', category: 'all', activityOrderId: null, trackingToken: null, productId: null };
 }
 
 export default function App() {
@@ -191,6 +214,9 @@ export default function App() {
   const [menuCategory, setMenuCategory] = useState<'all' | ProductCategory>(initialMenuNav.category);
   const [activityOrderId, setActivityOrderId] = useState<string | null>(
     initialMenuNav.activityOrderId
+  );
+  const [trackingToken, setTrackingToken] = useState<string | null>(
+    initialMenuNav.trackingToken
   );
   const [staffToken, setStaffToken] = useState<string | null>(() => {
     try {
@@ -681,6 +707,7 @@ export default function App() {
       if (parsed.activityOrderId !== undefined) {
         setActivityOrderId(parsed.activityOrderId);
       }
+      setTrackingToken(parsed.trackingToken);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -715,6 +742,12 @@ export default function App() {
         syncHistoryUrl('/staff');
       } else if (resolvedRoute === 'admin') {
         syncHistoryUrl('/admin');
+      } else if (resolvedRoute === 'track-order') {
+        const targetId = activityOrderId || null;
+        const tokenQuery = trackingToken ? `?token=${encodeURIComponent(trackingToken)}` : '';
+        syncHistoryUrl(
+          targetId ? `/track-order/${encodeURIComponent(targetId)}${tokenQuery}` : '/track-order'
+        );
       } else if (resolvedRoute === 'activity') {
         const targetId = user.isSignedIn ? activityOrderId || orders[0]?.id || null : null;
         if (targetId && !activityOrderId) {
@@ -746,7 +779,7 @@ export default function App() {
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
-    [activityOrderId, orders, selectedProductId, syncHistoryUrl, user.isSignedIn]
+    [activityOrderId, orders, selectedProductId, syncHistoryUrl, trackingToken, user.isSignedIn]
   );
 
   const handleNavigateActivity = useCallback(
@@ -765,6 +798,32 @@ export default function App() {
     },
     [syncHistoryUrl, user.isSignedIn]
   );
+
+  const handleNavigateTrackOrder = useCallback(
+    (orderId: string, token?: string | null) => {
+      const resolvedToken = token?.trim() || null;
+      setActivityOrderId(orderId);
+      setTrackingToken(resolvedToken);
+      setRoute('track-order');
+      const tokenQuery = resolvedToken
+        ? `?token=${encodeURIComponent(resolvedToken)}`
+        : '';
+      syncHistoryUrl(`/track-order/${encodeURIComponent(orderId)}${tokenQuery}`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [syncHistoryUrl]
+  );
+
+  const handleNavigateUrl = useCallback((nextUrl: string) => {
+    try {
+      window.history.pushState(null, '', nextUrl);
+      const parsed = getInitialMenuRouteFromUrl();
+      setRoute(parsed.route);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      window.location.assign(nextUrl);
+    }
+  }, []);
 
   const handleNavigateMenuCategory = useCallback(
     (cat: 'all' | ProductCategory) => {
@@ -1231,6 +1290,7 @@ export default function App() {
     ): Promise<{
       ok: boolean;
       error?: string;
+      trackingToken?: string | null;
       accountWarning?: string | null;
       accountStatus?: AccountStatus;
       violationCount?: number;
@@ -1281,45 +1341,48 @@ export default function App() {
           );
         });
         const normPhone = normalizePhoneDigits(newOrder.recipientPhone);
-        setManagedCustomers((prev) => {
-          const exists = prev.some(
-            (c) =>
-              (newOrder.userId && c.id === newOrder.userId) ||
-              normalizePhoneDigits(c.phone) === normPhone
-          );
-          if (exists) {
-            return prev.map((c) =>
-              (newOrder.userId && c.id === newOrder.userId) ||
-              normalizePhoneDigits(c.phone) === normPhone
-                ? {
-                    ...c,
-                    points: Math.max(0, c.points - pointsSpent) + pointsEarned,
-                    favoriteDrink: newOrder.items[0]?.name || c.favoriteDrink,
-                  }
-                : c
+        if (newOrder.userId) {
+          setManagedCustomers((prev) => {
+            const exists = prev.some(
+              (c) =>
+                (newOrder.userId && c.id === newOrder.userId) ||
+                normalizePhoneDigits(c.phone) === normPhone
             );
-          }
-          return [
-            {
-              id: newOrder.userId || `cus-${Date.now()}`,
-              name: newOrder.recipientName,
-              phone: normPhone,
-              email: 'khachhang@dau.vn',
-              tier: 'Thành viên DAU Mới',
-              points: pointsEarned,
-              status: 'active',
-              violationCount: 0,
-              accountStatus: 'active',
-              joinedDate: newOrder.date.split(' - ')[1] || 'Hôm nay',
-              favoriteDrink: newOrder.items[0]?.name || 'Trà Đào Cam Sả',
-              tasteTags: ['#ÍtĐường', '#TràTráiCây'],
-            },
-            ...prev,
-          ];
-        });
+            if (exists) {
+              return prev.map((c) =>
+                (newOrder.userId && c.id === newOrder.userId) ||
+                normalizePhoneDigits(c.phone) === normPhone
+                  ? {
+                      ...c,
+                      points: Math.max(0, c.points - pointsSpent) + pointsEarned,
+                      favoriteDrink: newOrder.items[0]?.name || c.favoriteDrink,
+                    }
+                  : c
+              );
+            }
+            return [
+              {
+                id: newOrder.userId || `cus-${Date.now()}`,
+                name: newOrder.recipientName,
+                phone: normPhone,
+                email: newOrder.recipientEmail || 'khachhang@dau.vn',
+                tier: 'Thành viên DAU Mới',
+                points: pointsEarned,
+                status: 'active',
+                violationCount: 0,
+                accountStatus: 'active',
+                joinedDate: newOrder.date.split(' - ')[1] || 'Hôm nay',
+                favoriteDrink: newOrder.items[0]?.name || 'Trà Đào Cam Sả',
+                tasteTags: ['#ÍtĐường', '#TràTráiCây'],
+              },
+              ...prev,
+            ];
+          });
+        }
 
         return {
           ok: true,
+          trackingToken: data?.trackingToken || data?.order?.trackingToken || null,
           accountWarning: data?.accountWarning ?? null,
         };
       } catch {
@@ -1336,6 +1399,7 @@ export default function App() {
     async (payload: {
       address: Address;
       paymentMethod: string;
+      recipientEmail?: string;
       voucherCode: string;
       discount: number;
       shippingFee: number;
@@ -1363,6 +1427,7 @@ export default function App() {
       const newOrder: Order = {
         id: newOrderId,
         userId: user.id,
+        isGuestOrder: false,
         date: buildOrderDate(),
         status: 'pending',
         statusLabel: ORDER_STATUS_META.pending.label,
@@ -1393,10 +1458,12 @@ export default function App() {
         subtotal: payload.subtotal,
         shippingFee: payload.shippingFee,
         discount: payload.discount,
+        promotionCode: payload.voucherCode || null,
         total: payload.total,
         paymentMethod: payload.paymentMethod,
         recipientName: payload.address.recipientName,
         recipientPhone: payload.address.phone,
+        recipientEmail: payload.recipientEmail?.trim() || null,
         deliveryAddress: `${payload.address.street}, ${payload.address.wardDistrictCity}`,
         deliverySpeedNote:
           payload.deliverySpeedNote || 'Dự kiến giao trong 25–35 phút (Đóng gói Xanh)',
@@ -1435,6 +1502,7 @@ export default function App() {
       return {
         ok: true,
         orderId: newOrderId,
+        trackingToken: submitResult.trackingToken ?? null,
         accountWarning: submitResult.accountWarning ?? null,
       };
     },
@@ -1446,6 +1514,7 @@ export default function App() {
       guestName: string;
       guestPhone: string;
       guestStreet: string;
+      guestEmail?: string;
       paymentMethod: string;
       voucherCode: string;
       discount: number;
@@ -1480,6 +1549,7 @@ export default function App() {
       const newOrder: Order = {
         id: newOrderId,
         userId: createdUserId,
+        isGuestOrder: false,
         date: buildOrderDate(),
         status: 'pending',
         statusLabel: ORDER_STATUS_META.pending.label,
@@ -1510,10 +1580,12 @@ export default function App() {
         subtotal: payload.subtotal,
         shippingFee: payload.shippingFee,
         discount: payload.discount,
+        promotionCode: payload.voucherCode || null,
         total: payload.total,
         paymentMethod: payload.paymentMethod,
         recipientName: payload.guestName,
         recipientPhone: payload.guestPhone,
+        recipientEmail: payload.guestEmail?.trim() || null,
         deliveryAddress: payload.guestStreet,
         deliverySpeedNote:
           payload.deliverySpeedNote || 'Dự kiến giao trong 25–35 phút (Đóng gói Xanh)',
@@ -1537,6 +1609,7 @@ export default function App() {
         role: 'customer',
         name: payload.guestName,
         phone: payload.guestPhone,
+        email: payload.guestEmail?.trim() || prev.email,
         isSignedIn: true,
         points: isDemoReturningPhone ? prev.points + payload.earnedPoints : payload.earnedPoints,
         tier: isDemoReturningPhone ? prev.tier : 'Thành viên DAU Mới',
@@ -1554,6 +1627,7 @@ export default function App() {
       return {
         ok: true,
         orderId: newOrderId,
+        trackingToken: submitResult.trackingToken ?? null,
         accountWarning: submitResult.accountWarning ?? null,
       };
     },
@@ -1565,7 +1639,12 @@ export default function App() {
       guestName: string;
       guestPhone: string;
       guestStreet: string;
+      guestEmail?: string;
       paymentMethod: string;
+      voucherCode: string;
+      discount: number;
+      shippingFee: number;
+      subtotal: number;
       total: number;
       itemCount: number;
       deliverySpeedNote?: string;
@@ -1574,10 +1653,13 @@ export default function App() {
         return { ok: false, error: 'Giỏ hàng đang trống.' };
       }
       const guestOrderCode = `#GUEST${Math.floor(1000 + Math.random() * 8999)}`;
-      const guestSubtotal = cart.reduce((s, i) => s + i.unitPrice * i.quantity, 0);
       const nowIso = new Date().toISOString();
+      const normalizedEmail = payload.guestEmail?.trim() || null;
       const guestOrder: Order = {
         id: guestOrderCode,
+        userId: null,
+        guestSessionId,
+        isGuestOrder: true,
         date: buildOrderDate(),
         status: 'pending',
         statusLabel: ORDER_STATUS_META.pending.label,
@@ -1605,13 +1687,15 @@ export default function App() {
               .filter(Boolean)
               .join(' • ') || 'Phần tiêu chuẩn',
         })),
-        subtotal: guestSubtotal,
-        shippingFee: Math.max(0, payload.total - guestSubtotal),
-        discount: 0,
+        subtotal: payload.subtotal,
+        shippingFee: payload.shippingFee,
+        discount: payload.discount,
+        promotionCode: payload.voucherCode || null,
         total: payload.total,
         paymentMethod: payload.paymentMethod,
         recipientName: payload.guestName,
         recipientPhone: payload.guestPhone,
+        recipientEmail: normalizedEmail,
         deliveryAddress: payload.guestStreet,
         deliverySpeedNote: payload.deliverySpeedNote,
       };
@@ -1622,27 +1706,44 @@ export default function App() {
         return { ok: false, error: submitResult.error };
       }
 
+      const returnedToken = submitResult.trackingToken ?? null;
       setActivityOrderId(guestOrderCode);
+      setTrackingToken(returnedToken);
+      if (returnedToken) {
+        try {
+          const raw = sessionStorage.getItem('dau_guest_tracking_tokens');
+          const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+          parsed[guestOrderCode] = returnedToken;
+          parsed[guestOrderCode.replace(/^#/, '').toLowerCase()] = returnedToken;
+          sessionStorage.setItem('dau_guest_tracking_tokens', JSON.stringify(parsed));
+        } catch {
+          // ignore storage errors
+        }
+      }
       setCart([]);
       setGuestReceipt({
         orderCode: guestOrderCode,
         recipientName: payload.guestName,
         phone: payload.guestPhone,
+        email: normalizedEmail,
         addressText: payload.guestStreet,
         paymentMethod: payload.paymentMethod,
         total: payload.total,
         itemCount: payload.itemCount,
       });
       setSnackbarMessage(
-        `Đặt đơn ${guestOrderCode} đã gửi đến quán. Nhân viên sẽ xác nhận trong giây lát!`
+        normalizedEmail
+          ? `Đặt đơn ${guestOrderCode} thành công! Hóa đơn VNPay đã gửi tới ${normalizedEmail}.`
+          : `Đơn ${guestOrderCode} đã gửi đến quán. Đang mở trang theo dõi đơn hàng!`
       );
       return {
         ok: true,
         orderId: guestOrderCode,
+        trackingToken: returnedToken,
         accountWarning: submitResult.accountWarning ?? null,
       };
     },
-    [cart, recordOrderForAdmin]
+    [cart, guestSessionId, recordOrderForAdmin]
   );
 
   const handleReorder = useCallback(
@@ -2407,17 +2508,50 @@ export default function App() {
             onSelectProduct={handleSelectProduct}
             onNavigate={navigate}
             onOpenActivity={handleNavigateActivity}
+            onOpenTrackOrder={handleNavigateTrackOrder}
+            onNavigateUrl={handleNavigateUrl}
             onCheckoutMember={handleCheckoutMember}
             onCheckoutGuestCreateMember={handleCheckoutGuestCreateMember}
             onCheckoutGuestOnly={handleCheckoutGuestOnly}
           />
         )}
 
-        {route === 'activity' && (
+        {route === 'vnpay-sandbox' && (
+          <VnPaySandboxPage
+            onNavigateReturn={handleNavigateUrl}
+            onNavigate={navigate}
+          />
+        )}
+
+        {route === 'vnpay-return' && (
+          <VnPayResultPage
+            user={user}
+            onSyncOrder={handleSyncOrderLocally}
+            onOpenActivity={handleNavigateActivity}
+            onOpenTrackOrder={handleNavigateTrackOrder}
+            onNavigate={navigate}
+          />
+        )}
+
+        {(route === 'activity' || route === 'track-order') && (
           <OrderActivityPage
             user={user}
-            orderId={user.isSignedIn ? activityOrderId : null}
-            fallbackOrders={user.isSignedIn ? orders : []}
+            orderId={
+              route === 'track-order'
+                ? activityOrderId
+                : user.isSignedIn
+                ? activityOrderId
+                : null
+            }
+            trackingMode={route === 'track-order' ? 'guest' : 'member'}
+            trackingToken={route === 'track-order' ? trackingToken : null}
+            fallbackOrders={
+              route === 'track-order'
+                ? allStoreOrders
+                : user.isSignedIn
+                ? orders
+                : []
+            }
             onSelectOrderId={handleNavigateActivity}
             onSyncOrder={handleSyncOrderLocally}
             onNavigate={navigate}

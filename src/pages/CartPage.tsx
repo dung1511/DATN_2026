@@ -18,6 +18,7 @@ export interface GuestCheckoutReceipt {
   orderCode: string;
   recipientName: string;
   phone: string;
+  email?: string | null;
   addressText: string;
   paymentMethod: string;
   total: number;
@@ -25,6 +26,9 @@ export interface GuestCheckoutReceipt {
 }
 
 type DeliveryOptionId = 'priority' | 'fast' | 'saver' | 'scheduled';
+type PaymentMethodOption =
+  | 'Tiền mặt khi nhận hàng'
+  | 'VNPay';
 
 interface CartCrossSellItem {
   product: Product;
@@ -35,6 +39,7 @@ interface CartCrossSellItem {
 export interface CheckoutActionResult {
   ok: boolean;
   orderId?: string;
+  trackingToken?: string | null;
   error?: string;
   accountWarning?: string | null;
 }
@@ -53,9 +58,12 @@ interface CartPageProps {
   onSelectProduct: (productId: string) => void;
   onNavigate: (route: ScreenRoute) => void;
   onOpenActivity?: (orderId: string) => void;
+  onOpenTrackOrder?: (orderId: string, trackingToken?: string | null) => void;
+  onNavigateUrl?: (url: string) => void;
   onCheckoutMember: (payload: {
     address: Address;
     paymentMethod: string;
+    recipientEmail?: string;
     voucherCode: string;
     discount: number;
     shippingFee: number;
@@ -69,6 +77,7 @@ interface CartPageProps {
     guestName: string;
     guestPhone: string;
     guestStreet: string;
+    guestEmail?: string;
     paymentMethod: string;
     voucherCode: string;
     discount: number;
@@ -82,7 +91,12 @@ interface CartPageProps {
     guestName: string;
     guestPhone: string;
     guestStreet: string;
+    guestEmail?: string;
     paymentMethod: string;
+    voucherCode: string;
+    discount: number;
+    shippingFee: number;
+    subtotal: number;
     total: number;
     itemCount: number;
     deliverySpeedNote?: string;
@@ -91,6 +105,10 @@ interface CartPageProps {
 
 function isValidVnPhone(raw: string): boolean {
   return /^0\d{9}$/.test(raw.replace(/[\s.-]/g, ''));
+}
+
+function isValidEmail(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.trim());
 }
 
 function getTodayIsoDate(): string {
@@ -134,6 +152,8 @@ export const CartPage: React.FC<CartPageProps> = ({
   onSelectProduct,
   onNavigate,
   onOpenActivity,
+  onOpenTrackOrder,
+  onNavigateUrl,
   onCheckoutMember,
   onCheckoutGuestCreateMember,
   onCheckoutGuestOnly,
@@ -153,26 +173,30 @@ export const CartPage: React.FC<CartPageProps> = ({
   const [scheduledTime, setScheduledTime] = useState<string>('15:00 - 15:30');
 
   // Thanh toán, Ưu đãi & Điểm thưởng
-  const [paymentMethod, setPaymentMethod] = useState<
-    'Tiền mặt khi nhận hàng' | 'Chuyển khoản ngân hàng (Giả lập)'
-  >('Tiền mặt khi nhận hàng');
+  const [paymentMethod, setPaymentMethod] =
+    useState<PaymentMethodOption>('Tiền mặt khi nhận hàng');
   const [voucherInput, setVoucherInput] = useState('');
   const [appliedVoucher, setAppliedVoucher] = useState<string | null>(null);
   const [voucherError, setVoucherError] = useState('');
   const [useDauPoints, setUseDauPoints] = useState(false);
 
-  // Modals
+  // Thông tin Khách vãng lai & Email hóa đơn VNPay
   const [guestName, setGuestName] = useState('');
   const [guestPhone, setGuestPhone] = useState('');
   const [guestAddress, setGuestAddress] = useState('');
+  const [invoiceEmail, setInvoiceEmail] = useState(() =>
+    user.isSignedIn && user.email && user.email !== 'khachhang@dau.vn' ? user.email : ''
+  );
+  const [guestCreateMemberOptIn, setGuestCreateMemberOptIn] = useState(false);
   const [guestErrors, setGuestErrors] = useState<{
     name?: string;
     phone?: string;
     address?: string;
+    email?: string;
   }>({});
-  const [loyaltyModalOpen, setLoyaltyModalOpen] = useState(false);
   const [simulatedAlertOpen, setSimulatedAlertOpen] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
+  const [createdTrackingToken, setCreatedTrackingToken] = useState<string | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [selectedSuggestionSlot, setSelectedSuggestionSlot] = useState<TimeSlotKey>(() =>
@@ -195,16 +219,33 @@ export const CartPage: React.FC<CartPageProps> = ({
 
   useEffect(() => {
     setCheckoutError(null);
-  }, [cart.length, user.accountStatus, guestPhone]);
+  }, [cart.length, user.accountStatus, guestPhone, paymentMethod, invoiceEmail]);
 
   useEffect(() => {
-    if (!simulatedAlertOpen || !createdOrderId || !onOpenActivity || !user.isSignedIn) return;
+    if (user.isSignedIn && user.email && user.email !== 'khachhang@dau.vn' && !invoiceEmail) {
+      setInvoiceEmail(user.email);
+    }
+  }, [invoiceEmail, user.email, user.isSignedIn]);
+
+  useEffect(() => {
+    if (!simulatedAlertOpen || !createdOrderId) return;
     const timer = window.setTimeout(() => {
       setSimulatedAlertOpen(false);
-      onOpenActivity(createdOrderId);
-    }, 1800);
+      if (user.isSignedIn && onOpenActivity) {
+        onOpenActivity(createdOrderId);
+      } else if (!user.isSignedIn && onOpenTrackOrder) {
+        onOpenTrackOrder(createdOrderId, createdTrackingToken);
+      }
+    }, 1500);
     return () => window.clearTimeout(timer);
-  }, [createdOrderId, onOpenActivity, simulatedAlertOpen, user.isSignedIn]);
+  }, [
+    createdOrderId,
+    createdTrackingToken,
+    onOpenActivity,
+    onOpenTrackOrder,
+    simulatedAlertOpen,
+    user.isSignedIn,
+  ]);
 
   useEffect(() => {
     if (defaultAddr && !addresses.some((a) => a.id === selectedAddressId)) {
@@ -351,9 +392,17 @@ export const CartPage: React.FC<CartPageProps> = ({
     }
   };
 
-  const handleGuestPayClick = () => {
+  const handleGuestPayClick = async () => {
+    if (isSubmittingOrder) return;
     setCheckoutError(null);
-    const nextErr: { name?: string; phone?: string; address?: string } = {};
+
+    const nextErr: {
+      name?: string;
+      phone?: string;
+      address?: string;
+      email?: string;
+    } = {};
+
     if (guestName.trim().length < 2) {
       nextErr.name = 'Vui lòng nhập họ và tên người nhận.';
     }
@@ -363,15 +412,71 @@ export const CartPage: React.FC<CartPageProps> = ({
     if (guestAddress.trim().length < 6) {
       nextErr.address = 'Vui lòng nhập địa chỉ giao hàng chi tiết.';
     }
+    if (paymentMethod === 'VNPay' && !isValidEmail(invoiceEmail)) {
+      nextErr.email = 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.';
+    }
+
     if (Object.keys(nextErr).length > 0) {
       setGuestErrors(nextErr);
+      setCheckoutError(
+        nextErr.name || nextErr.phone || nextErr.address || nextErr.email || 'Vui lòng kiểm tra lại thông tin giao hàng.'
+      );
+      if (nextErr.name || nextErr.phone || nextErr.address) {
+        document.getElementById('guest-delivery-section')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      } else if (nextErr.email) {
+        document.getElementById('vnpay-email-input')?.focus();
+      }
       return;
     }
+
     setGuestErrors({});
-    setLoyaltyModalOpen(true);
+    setIsSubmittingOrder(true);
+    const normalizedPhone = guestPhone.replace(/[\s.-]/g, '');
+    const trimmedEmail = paymentMethod === 'VNPay' ? invoiceEmail.trim() : undefined;
+
+    try {
+      const res = guestCreateMemberOptIn
+        ? await onCheckoutGuestCreateMember({
+            guestName: guestName.trim(),
+            guestPhone: normalizedPhone,
+            guestStreet: guestAddress.trim(),
+            guestEmail: trimmedEmail,
+            paymentMethod,
+            voucherCode: appliedVoucher || '',
+            discount: totalDiscount,
+            shippingFee,
+            subtotal,
+            total,
+            earnedPoints,
+            deliverySpeedNote: composedDeliveryNote,
+          })
+        : await onCheckoutGuestOnly({
+            guestName: guestName.trim(),
+            guestPhone: normalizedPhone,
+            guestStreet: guestAddress.trim(),
+            guestEmail: trimmedEmail,
+            paymentMethod,
+            voucherCode: appliedVoucher || '',
+            discount: totalDiscount,
+            shippingFee,
+            subtotal,
+            total,
+            itemCount: totalItemCount,
+            deliverySpeedNote: composedDeliveryNote,
+          });
+      await applyCheckoutResult(res, normalizedPhone);
+    } finally {
+      setIsSubmittingOrder(false);
+    }
   };
 
-  const applyCheckoutResult = (res: CheckoutActionResult | string | void) => {
+  const applyCheckoutResult = async (
+    res: CheckoutActionResult | string | void,
+    phoneOverride?: string
+  ) => {
     if (typeof res === 'string') {
       setCreatedOrderId(res);
       setSimulatedAlertOpen(true);
@@ -384,11 +489,45 @@ export const CartPage: React.FC<CartPageProps> = ({
     if (!res.ok) {
       setCheckoutError(
         res.error ||
-          'Tài khoản của bạn đã bị khóa do vi phạm chính sách nhận hàng nhiều lần. Vui lòng liên hệ hotline để được hỗ trợ.'
+          'Không thể tạo đơn hàng. Vui lòng kiểm tra lại thông tin và thử lại.'
       );
       return;
     }
     if (res.orderId) setCreatedOrderId(res.orderId);
+    setCreatedTrackingToken(res.trackingToken ?? null);
+
+    if (paymentMethod === 'VNPay' && res.orderId) {
+      try {
+        const payRes = await fetch('/api/payment/create_payment_url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            orderId: res.orderId,
+            token: res.trackingToken || undefined,
+            userId: user.isSignedIn ? user.id : undefined,
+            phone: phoneOverride || (user.isSignedIn ? user.phone : guestPhone.replace(/[\s.-]/g, '')),
+          }),
+        });
+        const payData = await payRes.json().catch(() => ({}));
+        if (!payRes.ok || !payData?.paymentUrl) {
+          setCheckoutError(
+            payData?.error || 'Không thể khởi tạo cổng thanh toán VNPay. Vui lòng thử lại.'
+          );
+          return;
+        }
+        const targetUrl = String(payData.paymentUrl);
+        if (targetUrl.startsWith('/') && onNavigateUrl) {
+          onNavigateUrl(targetUrl);
+        } else {
+          window.location.assign(targetUrl);
+        }
+        return;
+      } catch {
+        setCheckoutError('Không thể kết nối máy chủ thanh toán VNPay. Vui lòng thử lại.');
+        return;
+      }
+    }
+
     setSimulatedAlertOpen(true);
   };
 
@@ -451,6 +590,11 @@ export const CartPage: React.FC<CartPageProps> = ({
               <p className="font-semibold text-espresso mt-0.5">
                 {guestReceipt.recipientName} · {guestReceipt.phone}
               </p>
+              {guestReceipt.email && (
+                <p className="text-xs text-[#2c4c35] mt-1 truncate">
+                  Hóa đơn gửi tới: {guestReceipt.email}
+                </p>
+              )}
             </div>
             <div className="p-3.5 rounded-2xl bg-surface-container-lowest border border-outline-variant/35">
               <p className="text-on-surface-variant text-xs">Giao đến</p>
@@ -467,6 +611,18 @@ export const CartPage: React.FC<CartPageProps> = ({
               </p>
             </div>
           </div>
+          {onOpenTrackOrder && (
+            <div className="pt-1 flex justify-end">
+              <button
+                type="button"
+                onClick={() => onOpenTrackOrder(guestReceipt.orderCode, createdTrackingToken)}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#00b14f] hover:bg-[#009944] text-white text-xs sm:text-sm font-bold cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <span>Theo dõi đơn realtime</span>
+                <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -832,13 +988,16 @@ export const CartPage: React.FC<CartPageProps> = ({
             </section>
 
             {/* 4. ĐỊA CHỈ GIAO HÀNG & HỖ TRỢ TÀI XẾ */}
-            <section className="bg-surface-container-lowest rounded-3xl p-5 sm:p-6 shadow-zen border border-outline-variant/40 space-y-4">
+            <section
+              id="guest-delivery-section"
+              className="bg-surface-container-lowest rounded-3xl p-5 sm:p-6 shadow-zen border border-outline-variant/40 space-y-4 scroll-mt-24"
+            >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-bold text-espresso flex items-center gap-2">
                   <span className="material-symbols-outlined text-[20px] text-[#e5484d]">
                     location_on
                   </span>
-                  <span>Địa chỉ giao hàng</span>
+                  <span>Thông tin giao hàng</span>
                 </h2>
                 {user.isSignedIn ? (
                   <button
@@ -856,6 +1015,7 @@ export const CartPage: React.FC<CartPageProps> = ({
                         setGuestName('Nguyễn Minh Anh');
                         setGuestPhone('0908123456');
                         setGuestAddress('24 Xuân Thủy, P. Thảo Điền, TP. Thủ Đức, TP.HCM');
+                        if (!invoiceEmail) setInvoiceEmail('minhanh@example.com');
                         setGuestErrors({});
                       }}
                       className="text-xs font-semibold text-terracotta hover:underline cursor-pointer"
@@ -873,6 +1033,12 @@ export const CartPage: React.FC<CartPageProps> = ({
                   </div>
                 )}
               </div>
+
+              {!user.isSignedIn && (
+                <p className="text-xs text-on-surface-variant bg-[#FBF9F5] border border-outline-variant/40 rounded-xl px-3.5 py-2.5">
+                  Đặt hàng nhanh không cần đăng nhập — vui lòng điền đầy đủ thông tin nhận hàng bên dưới.
+                </p>
+              )}
 
               {user.isSignedIn ? (
                 <div className="space-y-3">
@@ -905,11 +1071,16 @@ export const CartPage: React.FC<CartPageProps> = ({
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-espresso">
+                    <label
+                      htmlFor="guest-name-input"
+                      className="block text-xs font-semibold text-espresso"
+                    >
                       Họ và tên người nhận *
                     </label>
                     <input
+                      id="guest-name-input"
                       type="text"
+                      required
                       value={guestName}
                       onChange={(e) => {
                         setGuestName(e.target.value);
@@ -928,12 +1099,18 @@ export const CartPage: React.FC<CartPageProps> = ({
                   </div>
 
                   <div className="space-y-1">
-                    <label className="block text-xs font-semibold text-espresso">
+                    <label
+                      htmlFor="guest-phone-input"
+                      className="block text-xs font-semibold text-espresso"
+                    >
                       Số điện thoại (10 số) *
                     </label>
                     <input
+                      id="guest-phone-input"
                       type="tel"
                       inputMode="numeric"
+                      maxLength={12}
+                      required
                       value={guestPhone}
                       onChange={(e) => {
                         setGuestPhone(e.target.value);
@@ -952,11 +1129,16 @@ export const CartPage: React.FC<CartPageProps> = ({
                   </div>
 
                   <div className="space-y-1 sm:col-span-2">
-                    <label className="block text-xs font-semibold text-espresso">
+                    <label
+                      htmlFor="guest-address-input"
+                      className="block text-xs font-semibold text-espresso"
+                    >
                       Địa chỉ giao hàng *
                     </label>
                     <input
+                      id="guest-address-input"
                       type="text"
+                      required
                       value={guestAddress}
                       onChange={(e) => {
                         setGuestAddress(e.target.value);
@@ -1264,15 +1446,15 @@ export const CartPage: React.FC<CartPageProps> = ({
                     [
                       {
                         id: 'Tiền mặt khi nhận hàng',
-                        label: 'Tiền mặt khi nhận hàng',
+                        label: 'Tiền mặt khi nhận hàng (COD)',
                         desc: 'Thanh toán trực tiếp bằng tiền mặt khi shipper giao tới.',
                         icon: 'payments',
                       },
                       {
-                        id: 'Chuyển khoản ngân hàng (Giả lập)',
-                        label: 'Chuyển khoản ngân hàng (Giả lập)',
-                        desc: 'Mô phỏng chuyển khoản VietQR / Ngân hàng — không trừ tiền thật.',
-                        icon: 'account_balance',
+                        id: 'VNPay',
+                        label: 'Thanh toán qua VNPay',
+                        desc: 'Thanh toán trực tuyến qua cổng VNPay Sandbox (QR, ATM nội địa, Visa/Master) — gửi hóa đơn qua Email.',
+                        icon: 'qr_code_2',
                       },
                     ] as const
                   ).map((method) => {
@@ -1290,7 +1472,12 @@ export const CartPage: React.FC<CartPageProps> = ({
                           type="radio"
                           name="dau-payment-method"
                           checked={selected}
-                          onChange={() => setPaymentMethod(method.id)}
+                          onChange={() => {
+                            setPaymentMethod(method.id);
+                            if (method.id !== 'VNPay' && guestErrors.email) {
+                              setGuestErrors((prev) => ({ ...prev, email: undefined }));
+                            }
+                          }}
                           className="mt-0.5 w-4 h-4 accent-[#00b14f] cursor-pointer shrink-0"
                         />
                         <div className="flex-1 min-w-0">
@@ -1309,18 +1496,52 @@ export const CartPage: React.FC<CartPageProps> = ({
                   })}
                 </div>
 
-                {paymentMethod === 'Chuyển khoản ngân hàng (Giả lập)' && (
-                  <div className="p-3.5 rounded-2xl bg-[#FBF9F5] border border-dashed border-[#00b14f]/50 text-xs space-y-1">
-                    <p className="font-bold text-espresso">
-                      Thông tin chuyển khoản giả lập (Demo)
-                    </p>
-                    <p className="text-on-surface-variant">
-                      Ngân hàng: <strong className="text-espresso">Vietcombank</strong> · STK:{' '}
-                      <span className="font-mono-num font-bold text-espresso">9988 7766 55</span>
-                    </p>
-                    <p className="text-on-surface-variant">
-                      Chủ TK: <strong className="text-espresso">DAU ARTISAN TEA</strong> · Nội dung:{' '}
-                      <span className="font-mono-num font-semibold text-[#00b14f]">DAU DEMO</span>
+                {paymentMethod === 'VNPay' && (
+                  <div className="p-3.5 rounded-2xl bg-[#FBF9F5] border border-[#00b14f]/45 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="vnpay-email-input"
+                        className="block text-xs font-bold text-espresso"
+                      >
+                        Email nhận hóa đơn VNPay *
+                      </label>
+                      <span className="text-[11px] font-semibold text-[#0066cc]">
+                        Bắt buộc khi chọn VNPay
+                      </span>
+                    </div>
+                    <input
+                      id="vnpay-email-input"
+                      type="email"
+                      required
+                      value={invoiceEmail}
+                      onChange={(e) => {
+                        setInvoiceEmail(e.target.value);
+                        if (guestErrors.email) {
+                          setGuestErrors((prev) => ({ ...prev, email: undefined }));
+                        }
+                      }}
+                      onBlur={() => {
+                        if (paymentMethod === 'VNPay' && !isValidEmail(invoiceEmail)) {
+                          setGuestErrors((prev) => ({
+                            ...prev,
+                            email: 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.',
+                          }));
+                        }
+                      }}
+                      placeholder="name@example.com"
+                      className={`w-full px-3.5 py-2.5 rounded-xl bg-white border text-sm focus:outline-none ${
+                        guestErrors.email
+                          ? 'border-red-500 ring-1 ring-red-500/20'
+                          : 'border-outline-variant/60 focus:border-[#00b14f]'
+                      }`}
+                    />
+                    {guestErrors.email && (
+                      <p role="alert" className="text-xs text-red-600 font-medium">
+                        {guestErrors.email}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-on-surface-variant leading-relaxed">
+                      Hóa đơn điện tử và mã giao dịch sẽ gửi đến email này sau khi thanh toán thành công qua cổng <strong>VNPay Sandbox</strong> (môi trường thử nghiệm có xác thực chữ ký số, không trừ tiền thật).
                     </p>
                   </div>
                 )}
@@ -1500,7 +1721,22 @@ export const CartPage: React.FC<CartPageProps> = ({
                 </div>
               )}
 
-              {/* 5. Nút Xác nhận đặt hàng (#00b14f) */}
+              {!user.isSignedIn && !isAccountSuspended && (
+                <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-[#FBF9F5] border border-outline-variant/45 text-xs cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={guestCreateMemberOptIn}
+                    onChange={(e) => setGuestCreateMemberOptIn(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded accent-[#00b14f] cursor-pointer shrink-0"
+                  />
+                  <span className="text-on-surface-variant leading-relaxed">
+                    <strong className="text-espresso">Tùy chọn:</strong> Tạo tài khoản thành viên DAU miễn phí bằng SĐT này để tích{' '}
+                    <span className="font-mono-num font-bold text-primary">+{earnedPoints} DAU Points</span>
+                  </span>
+                </label>
+              )}
+
+              {/* 5. Nút Đặt hàng (#00b14f) — cho phép cả Thành viên và Khách vãng lai đặt trực tiếp */}
               {isAccountSuspended ? (
                 <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3.5 text-center text-xs font-semibold text-[#912018]">
                   Chức năng đặt hàng đang tạm khóa. Vui lòng liên hệ hotline 1900 6868.
@@ -1512,11 +1748,21 @@ export const CartPage: React.FC<CartPageProps> = ({
                   onClick={async () => {
                     if (!selectedAddress || isSubmittingOrder) return;
                     setCheckoutError(null);
+                    if (paymentMethod === 'VNPay' && !isValidEmail(invoiceEmail)) {
+                      const msg = 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.';
+                      setGuestErrors((prev) => ({ ...prev, email: msg }));
+                      setCheckoutError(msg);
+                      document.getElementById('vnpay-email-input')?.focus();
+                      return;
+                    }
+                    setGuestErrors({});
                     setIsSubmittingOrder(true);
                     try {
                       const res = await onCheckoutMember({
                         address: selectedAddress,
                         paymentMethod,
+                        recipientEmail:
+                          paymentMethod === 'VNPay' ? invoiceEmail.trim() : undefined,
                         voucherCode: appliedVoucher || '',
                         discount: totalDiscount,
                         shippingFee,
@@ -1526,24 +1772,40 @@ export const CartPage: React.FC<CartPageProps> = ({
                         deliverySpeedNote: composedDeliveryNote,
                         pointsUsed,
                       });
-                      applyCheckoutResult(res);
+                      await applyCheckoutResult(res, selectedAddress.phone);
                     } finally {
                       setIsSubmittingOrder(false);
                     }
                   }}
                   className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <span>{isSubmittingOrder ? 'Đang gửi đơn...' : 'Xác nhận đặt hàng'}</span>
+                  <span>
+                    {isSubmittingOrder
+                      ? paymentMethod === 'VNPay'
+                        ? 'Đang chuyển sang VNPay...'
+                        : 'Đang gửi đơn...'
+                      : paymentMethod === 'VNPay'
+                      ? 'Thanh toán qua VNPay'
+                      : 'Đặt hàng'}
+                  </span>
                   <span className="material-symbols-outlined text-[20px]">check_circle</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={isSubmittingOrder}
-                  onClick={handleGuestPayClick}
+                  onClick={() => void handleGuestPayClick()}
                   className="w-full py-4 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm sm:text-base transition-all shadow-zen flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <span>{isSubmittingOrder ? 'Đang gửi đơn...' : 'Xác nhận đặt hàng'}</span>
+                  <span>
+                    {isSubmittingOrder
+                      ? paymentMethod === 'VNPay'
+                        ? 'Đang chuyển sang VNPay...'
+                        : 'Đang gửi đơn...'
+                      : paymentMethod === 'VNPay'
+                      ? 'Thanh toán qua VNPay'
+                      : 'Đặt hàng'}
+                  </span>
                   <span className="material-symbols-outlined text-[20px]">check_circle</span>
                 </button>
               )}
@@ -1553,116 +1815,6 @@ export const CartPage: React.FC<CartPageProps> = ({
               </p>
             </div>
           </aside>
-        </div>
-      )}
-
-      {/* =====================================================================
-       * POPUP / MODAL TÍCH ĐIỂM KHI GUEST BẤM ĐẶT HÀNG
-       * ===================================================================== */}
-      {loyaltyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-on-surface/55 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-zen-beige rounded-3xl shadow-zen-lg border border-outline-variant/45 p-7 sm:p-8 space-y-5 animate-slide-in-up">
-            <div className="flex items-start justify-between gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-pastel-sage/25 text-primary flex items-center justify-center shrink-0">
-                <span className="material-symbols-outlined text-[26px]">loyalty</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLoyaltyModalOpen(false)}
-                className="w-8 h-8 rounded-full hover:bg-surface-container flex items-center justify-center text-on-surface-variant cursor-pointer"
-                aria-label="Đóng"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <h3 className="font-display text-2xl font-bold text-espresso leading-snug">
-                Bạn có muốn tích điểm cho đơn hàng này không?
-              </h3>
-              <p className="text-sm text-on-surface-variant leading-relaxed">
-                Tạo tài khoản thành viên DAU ngay để nhận{' '}
-                <strong className="font-mono-num text-primary">+{earnedPoints} điểm thưởng</strong>{' '}
-                và nhận các gợi ý cá nhân hóa cho lần sau.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/40 text-xs space-y-1.5">
-              <p className="text-on-surface-variant">Thông tin tạo tài khoản tự động:</p>
-              <p className="font-semibold text-espresso">
-                {guestName.trim()} · <span className="font-mono-num">{guestPhone.trim()}</span>
-              </p>
-              <p className="text-on-surface-variant truncate">
-                Địa chỉ: {guestAddress.trim()}
-              </p>
-              <p className="text-[11px] text-primary pt-0.5">
-                Mật khẩu tạm thời sẽ được gửi qua SMS để bạn có thể đổi lại bất cứ lúc nào.
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={isSubmittingOrder}
-                onClick={async () => {
-                  if (isSubmittingOrder) return;
-                  setLoyaltyModalOpen(false);
-                  setCheckoutError(null);
-                  setIsSubmittingOrder(true);
-                  try {
-                    const res = await onCheckoutGuestCreateMember({
-                      guestName: guestName.trim(),
-                      guestPhone: guestPhone.replace(/[\s.-]/g, ''),
-                      guestStreet: guestAddress.trim(),
-                      paymentMethod,
-                      voucherCode: appliedVoucher || '',
-                      discount: totalDiscount,
-                      shippingFee,
-                      subtotal,
-                      total,
-                      earnedPoints,
-                      deliverySpeedNote: composedDeliveryNote,
-                    });
-                    applyCheckoutResult(res);
-                  } finally {
-                    setIsSubmittingOrder(false);
-                  }
-                }}
-                className="w-full py-3.5 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
-              >
-                <span className="material-symbols-outlined text-[18px]">person_add</span>
-                <span>Đồng ý &amp; Tạo tài khoản</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={isSubmittingOrder}
-                onClick={async () => {
-                  if (isSubmittingOrder) return;
-                  setLoyaltyModalOpen(false);
-                  setCheckoutError(null);
-                  setIsSubmittingOrder(true);
-                  try {
-                    const res = await onCheckoutGuestOnly({
-                      guestName: guestName.trim(),
-                      guestPhone: guestPhone.trim(),
-                      guestStreet: guestAddress.trim(),
-                      paymentMethod,
-                      total,
-                      itemCount: totalItemCount,
-                      deliverySpeedNote: composedDeliveryNote,
-                    });
-                    applyCheckoutResult(res);
-                  } finally {
-                    setIsSubmittingOrder(false);
-                  }
-                }}
-                className="w-full py-3 px-5 rounded-2xl border border-outline-variant text-on-surface-variant hover:text-espresso hover:bg-surface-container-lowest text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
-              >
-                Bỏ qua &amp; Thanh toán bình thường
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -1690,17 +1842,10 @@ export const CartPage: React.FC<CartPageProps> = ({
               </h3>
               <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
                 {createdOrderId ? (
-                  user.isSignedIn ? (
-                    <>
-                      Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
-                      ({composedDeliveryNote}). Đang chuyển sang trang Theo dõi đơn...
-                    </>
-                  ) : (
-                    <>
-                      Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
-                      ({composedDeliveryNote}). Thông tin đơn đã được lưu bên dưới.
-                    </>
-                  )
+                  <>
+                    Mã đơn <strong className="font-mono-num text-espresso">{createdOrderId}</strong>{' '}
+                    ({composedDeliveryNote}). Đang chuyển sang trang Theo dõi đơn realtime...
+                  </>
                 ) : (
                   <>Quán đang tiếp nhận đơn ({composedDeliveryNote}).</>
                 )}
@@ -1714,13 +1859,15 @@ export const CartPage: React.FC<CartPageProps> = ({
                   setSimulatedAlertOpen(false);
                   if (user.isSignedIn && createdOrderId && onOpenActivity) {
                     onOpenActivity(createdOrderId);
+                  } else if (!user.isSignedIn && createdOrderId && onOpenTrackOrder) {
+                    onOpenTrackOrder(createdOrderId, createdTrackingToken);
                   } else if (user.isSignedIn) {
                     onNavigate('activity');
                   }
                 }}
                 className="flex-1 py-3 px-5 rounded-2xl bg-[#00b14f] hover:bg-[#009944] text-white font-bold text-sm transition-colors cursor-pointer"
               >
-                {user.isSignedIn ? 'Theo dõi đơn realtime →' : 'Xem biên nhận đơn →'}
+                Theo dõi đơn realtime →
               </button>
               <button
                 type="button"

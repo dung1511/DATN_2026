@@ -262,6 +262,8 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
     CREATE TABLE IF NOT EXISTS \`orders\` (
       \`id\` VARCHAR(50) PRIMARY KEY,
       \`user_id\` VARCHAR(50) DEFAULT NULL,
+      \`guest_session_id\` VARCHAR(100) DEFAULT NULL,
+      \`tracking_token\` VARCHAR(100) DEFAULT NULL,
       \`total_amount\` INT NOT NULL,
       \`status\` VARCHAR(30) DEFAULT 'pending',
       \`is_delayed\` BOOLEAN DEFAULT FALSE,
@@ -270,8 +272,15 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
       \`timeline\` JSON DEFAULT NULL,
       \`recipient_name\` VARCHAR(120) DEFAULT NULL,
       \`recipient_phone\` VARCHAR(20) DEFAULT NULL,
+      \`recipient_email\` VARCHAR(150) DEFAULT NULL,
       \`delivery_address\` VARCHAR(255) DEFAULT NULL,
       \`payment_method\` VARCHAR(80) DEFAULT NULL,
+      \`payment_status\` VARCHAR(30) DEFAULT 'unpaid',
+      \`vnpay_transaction_no\` VARCHAR(80) DEFAULT NULL,
+      \`vnpay_txn_ref\` VARCHAR(100) DEFAULT NULL,
+      \`vnpay_pay_date\` VARCHAR(40) DEFAULT NULL,
+      \`vnpay_bank_code\` VARCHAR(40) DEFAULT NULL,
+      \`vnpay_response_code\` VARCHAR(20) DEFAULT NULL,
       \`subtotal\` INT DEFAULT 0,
       \`shipping_fee\` INT DEFAULT 0,
       \`discount\` INT DEFAULT 0,
@@ -405,13 +414,22 @@ async function ensureSchema(dbPool: Pool): Promise<void> {
   await dbPool.query(
     'UPDATE `products` SET `stock_quantity` = 45 WHERE `stock_quantity` = 0 AND `is_out_of_stock` = FALSE'
   );
+  await ensureColumn(dbPool, 'orders', 'guest_session_id', '`guest_session_id` VARCHAR(100) DEFAULT NULL AFTER `user_id`');
+  await ensureColumn(dbPool, 'orders', 'tracking_token', '`tracking_token` VARCHAR(100) DEFAULT NULL AFTER `guest_session_id`');
   await ensureColumn(dbPool, 'orders', 'staff_id', '`staff_id` VARCHAR(50) DEFAULT NULL AFTER `status`');
   await ensureColumn(dbPool, 'orders', 'staff_name', '`staff_name` VARCHAR(100) DEFAULT NULL AFTER `staff_id`');
   await ensureColumn(dbPool, 'orders', 'timeline', '`timeline` JSON DEFAULT NULL AFTER `staff_name`');
   await ensureColumn(dbPool, 'orders', 'recipient_name', '`recipient_name` VARCHAR(120) DEFAULT NULL AFTER `timeline`');
   await ensureColumn(dbPool, 'orders', 'recipient_phone', '`recipient_phone` VARCHAR(20) DEFAULT NULL AFTER `recipient_name`');
-  await ensureColumn(dbPool, 'orders', 'delivery_address', '`delivery_address` VARCHAR(255) DEFAULT NULL AFTER `recipient_phone`');
+  await ensureColumn(dbPool, 'orders', 'recipient_email', '`recipient_email` VARCHAR(150) DEFAULT NULL AFTER `recipient_phone`');
+  await ensureColumn(dbPool, 'orders', 'delivery_address', '`delivery_address` VARCHAR(255) DEFAULT NULL AFTER `recipient_email`');
   await ensureColumn(dbPool, 'orders', 'payment_method', '`payment_method` VARCHAR(80) DEFAULT NULL AFTER `delivery_address`');
+  await ensureColumn(dbPool, 'orders', 'payment_status', "`payment_status` VARCHAR(30) DEFAULT 'unpaid' AFTER `payment_method`");
+  await ensureColumn(dbPool, 'orders', 'vnpay_transaction_no', '`vnpay_transaction_no` VARCHAR(80) DEFAULT NULL AFTER `payment_status`');
+  await ensureColumn(dbPool, 'orders', 'vnpay_txn_ref', '`vnpay_txn_ref` VARCHAR(100) DEFAULT NULL AFTER `vnpay_transaction_no`');
+  await ensureColumn(dbPool, 'orders', 'vnpay_pay_date', '`vnpay_pay_date` VARCHAR(40) DEFAULT NULL AFTER `vnpay_txn_ref`');
+  await ensureColumn(dbPool, 'orders', 'vnpay_bank_code', '`vnpay_bank_code` VARCHAR(40) DEFAULT NULL AFTER `vnpay_pay_date`');
+  await ensureColumn(dbPool, 'orders', 'vnpay_response_code', '`vnpay_response_code` VARCHAR(20) DEFAULT NULL AFTER `vnpay_bank_code`');
   await ensureColumn(dbPool, 'orders', 'subtotal', '`subtotal` INT DEFAULT 0 AFTER `payment_method`');
   await ensureColumn(dbPool, 'orders', 'shipping_fee', '`shipping_fee` INT DEFAULT 0 AFTER `subtotal`');
   await ensureColumn(dbPool, 'orders', 'discount', '`discount` INT DEFAULT 0 AFTER `shipping_fee`');
@@ -660,14 +678,17 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
     await conn.beginTransaction();
     await conn.execute(
       `INSERT IGNORE INTO \`orders\`
-       (\`id\`, \`user_id\`, \`total_amount\`, \`status\`, \`staff_id\`, \`staff_name\`, \`timeline\`,
-        \`recipient_name\`, \`recipient_phone\`, \`delivery_address\`, \`payment_method\`,
+       (\`id\`, \`user_id\`, \`guest_session_id\`, \`tracking_token\`, \`total_amount\`, \`status\`, \`staff_id\`, \`staff_name\`, \`timeline\`,
+        \`recipient_name\`, \`recipient_phone\`, \`recipient_email\`, \`delivery_address\`, \`payment_method\`, \`payment_status\`,
+        \`vnpay_transaction_no\`, \`vnpay_txn_ref\`, \`vnpay_pay_date\`, \`vnpay_bank_code\`, \`vnpay_response_code\`,
         \`subtotal\`, \`shipping_fee\`, \`discount\`, \`promotion_id\`, \`promotion_code\`,
         \`stock_deducted\`, \`cancel_reason\`, \`order_date_label\`, \`created_at\`, \`is_delayed\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         order.id,
         order.userId || null,
+        order.guestSessionId || null,
+        order.trackingToken || null,
         order.total,
         order.status || 'pending',
         order.staffId || null,
@@ -675,8 +696,15 @@ async function insertOrderMysqlInternal(dbPool: Pool, order: Order): Promise<voi
         order.timeline ? JSON.stringify(order.timeline) : null,
         order.recipientName || null,
         order.recipientPhone || null,
+        order.recipientEmail || null,
         order.deliveryAddress || null,
         order.paymentMethod || null,
+        order.paymentStatus || 'unpaid',
+        order.vnpayTransactionNo || null,
+        order.vnpayTxnRef || null,
+        order.vnpayPayDate || null,
+        order.vnpayBankCode || null,
+        order.vnpayResponseCode || null,
         order.subtotal || order.total,
         order.shippingFee || 0,
         order.discount || 0,
@@ -918,7 +946,10 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
 
     return {
       id,
-      userId: row.user_id ? String(row.user_id) : undefined,
+      userId: row.user_id ? String(row.user_id) : null,
+      guestSessionId: row.guest_session_id ? String(row.guest_session_id) : null,
+      isGuestOrder: !row.user_id,
+      trackingToken: row.tracking_token ? String(row.tracking_token) : null,
       date: String(row.order_date_label || formatDateLabelFromDate(createdDt)),
       createdAt: createdDt.toISOString(),
       status,
@@ -942,9 +973,25 @@ export async function loadStateFromMysql(seed: MysqlInitSeed): Promise<MysqlLoad
       stockDeducted: Boolean(row.stock_deducted),
       cancelReason: row.cancel_reason ? String(row.cancel_reason) : undefined,
       total,
-      paymentMethod: String(row.payment_method || 'Ví MoMo / ZaloPay'),
+      paymentMethod: String(row.payment_method || 'Tiền mặt khi nhận hàng'),
+      paymentStatus:
+        row.payment_status === 'paid' || row.payment_status === 'failed'
+          ? (row.payment_status as 'paid' | 'failed')
+          : 'unpaid',
+      paymentStatusLabel:
+        row.payment_status === 'paid'
+          ? 'Đã thanh toán'
+          : row.payment_status === 'failed'
+          ? 'Thanh toán thất bại'
+          : 'Chưa thanh toán',
+      vnpayTransactionNo: row.vnpay_transaction_no ? String(row.vnpay_transaction_no) : null,
+      vnpayTxnRef: row.vnpay_txn_ref ? String(row.vnpay_txn_ref) : null,
+      vnpayPayDate: row.vnpay_pay_date ? String(row.vnpay_pay_date) : null,
+      vnpayBankCode: row.vnpay_bank_code ? String(row.vnpay_bank_code) : null,
+      vnpayResponseCode: row.vnpay_response_code ? String(row.vnpay_response_code) : null,
       recipientName: String(row.recipient_name || 'Khách hàng DAU'),
       recipientPhone: String(row.recipient_phone || ''),
+      recipientEmail: row.recipient_email ? String(row.recipient_email) : null,
       deliveryAddress: String(row.delivery_address || 'TP.HCM'),
     };
   });
@@ -1255,6 +1302,46 @@ export async function updateOrderStatusMysql(
     );
   } catch (err) {
     console.warn('[MySQL] updateOrderStatusMysql failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function updateOrderPaymentMysql(
+  orderId: string,
+  payment: {
+    paymentStatus: 'unpaid' | 'paid' | 'failed';
+    vnpayTransactionNo?: string | null;
+    vnpayTxnRef?: string | null;
+    vnpayPayDate?: string | null;
+    vnpayBankCode?: string | null;
+    vnpayResponseCode?: string | null;
+    timeline?: OrderTimelineEntry[];
+  }
+): Promise<void> {
+  if (!pool || !isMysqlConnected) return;
+  try {
+    await pool.execute(
+      `UPDATE \`orders\`
+       SET \`payment_status\` = ?,
+           \`vnpay_transaction_no\` = COALESCE(?, \`vnpay_transaction_no\`),
+           \`vnpay_txn_ref\` = COALESCE(?, \`vnpay_txn_ref\`),
+           \`vnpay_pay_date\` = COALESCE(?, \`vnpay_pay_date\`),
+           \`vnpay_bank_code\` = COALESCE(?, \`vnpay_bank_code\`),
+           \`vnpay_response_code\` = COALESCE(?, \`vnpay_response_code\`),
+           \`timeline\` = COALESCE(?, \`timeline\`)
+       WHERE \`id\` = ?`,
+      [
+        payment.paymentStatus,
+        payment.vnpayTransactionNo ?? null,
+        payment.vnpayTxnRef ?? null,
+        payment.vnpayPayDate ?? null,
+        payment.vnpayBankCode ?? null,
+        payment.vnpayResponseCode ?? null,
+        payment.timeline ? JSON.stringify(payment.timeline) : null,
+        orderId,
+      ]
+    );
+  } catch (err) {
+    console.warn('[MySQL] updateOrderPaymentMysql failed:', err instanceof Error ? err.message : err);
   }
 }
 

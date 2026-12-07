@@ -1871,7 +1871,7 @@ export const INITIAL_ORDERS: Order[] = [
     shippingFee: 15000,
     discount: 0,
     total: 140000,
-    paymentMethod: 'Ví MoMo',
+    paymentMethod: 'VNPay',
     recipientName: 'Nguyễn An Yên',
     recipientPhone: '0908 123 456',
     deliveryAddress: 'Số 24, Đường Xuân Thủy, P. Thảo Điền, TP. Thủ Đức, TP.HCM',

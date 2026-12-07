@@ -11,6 +11,9 @@ export type ScreenRoute =
   | 'admin'
   | 'staff'
   | 'activity'
+  | 'track-order'
+  | 'vnpay-return'
+  | 'vnpay-sandbox'
   | 'account-profile'
   | 'account-orders'
   | 'account-addresses';
@@ -169,7 +172,10 @@ export interface OrderItem {
 
 export interface Order {
   id: string;
-  userId?: string;
+  userId?: string | null;
+  guestSessionId?: string | null;
+  isGuestOrder?: boolean;
+  trackingToken?: string | null;
   date: string;
   createdAt?: string;
   pendingTimeoutMinutes?: number;
@@ -185,8 +191,17 @@ export interface Order {
   discount: number;
   total: number;
   paymentMethod: string;
+  paymentStatus?: 'unpaid' | 'paid' | 'failed';
+  paymentStatusLabel?: string;
+  vnpayTransactionNo?: string | null;
+  vnpayTxnRef?: string | null;
+  vnpayPayDate?: string | null;
+  vnpayBankCode?: string | null;
+  vnpayResponseCode?: string | null;
+  invoiceEmailSent?: boolean;
   recipientName: string;
   recipientPhone: string;
+  recipientEmail?: string | null;
   deliveryAddress: string;
   deliverySpeedNote?: string;
   cancelReason?: string;

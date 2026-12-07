@@ -94,6 +94,7 @@ import {
   saveAlgorithmSettingsMysql,
   syncCatalogToMysql,
   unlockUserAccountMysql,
+  updateOrderPaymentMysql,
   updateOrderStatusMysql,
   updateProductStockMysql,
   updateUsersExperimentGroupMysql,
@@ -416,6 +417,19 @@ function verifyStaffToken(token: string): StaffSessionPayload | null {
     return null;
   }
 }
+
+function safeEqualString(aStr: string, bStr: string): boolean {
+  if (!aStr || !bStr) return false;
+  const a = Buffer.from(aStr);
+  const b = Buffer.from(bStr);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function sanitizeOrderForPublicResponse(order: Order): Order {
+  const { trackingToken: _omitted, ...rest } = order;
+  return rest;
+}
+
 
 function verifyScryptSecret(raw: string, stored: string): boolean {
   try {
@@ -2012,7 +2026,7 @@ async function startServer() {
     });
   });
 
-  // 1d. POST /api/orders - Tạo đơn hàng mới (kiểm tra accountStatus, status mặc định: 'pending', khởi tạo timeline, lưu promotion)
+  // 1d. POST /api/orders - Tạo đơn hàng mới (hỗ trợ cả Thành viên và Khách vãng lai với user_id = null)
   app.post('/api/orders', checkAccountStatus({ blockSuspended: true }), (req, res) => {
     const incoming = req.body as Order;
     if (
@@ -2025,11 +2039,48 @@ async function startServer() {
       return;
     }
 
+    const recipientName = String(incoming.recipientName || '').trim();
+    const recipientPhone = normalizePhoneNumber(incoming.recipientPhone || '');
+    const deliveryAddress = String(incoming.deliveryAddress || '').trim();
+    const paymentMethod = String(incoming.paymentMethod || 'Tiền mặt khi nhận hàng').trim();
+    const recipientEmail = String(incoming.recipientEmail || '').trim();
+    const isVnPay = paymentMethod.toLowerCase().includes('vnpay');
+
+    if (recipientName.length < 2) {
+      res.status(400).json({ error: 'Vui lòng nhập họ tên người nhận hợp lệ.' });
+      return;
+    }
+    if (!/^0\d{9}$/.test(recipientPhone)) {
+      res.status(400).json({ error: 'Số điện thoại nhận hàng phải gồm đúng 10 chữ số.' });
+      return;
+    }
+    if (deliveryAddress.length < 4) {
+      res.status(400).json({ error: 'Vui lòng nhập địa chỉ giao hàng đầy đủ.' });
+      return;
+    }
+    if (isVnPay && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
+      res.status(400).json({ error: 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.' });
+      return;
+    }
+
     const accountCheck = (req as Request & { accountCheck?: AccountStatusCheckContext }).accountCheck;
-    const resolvedCustomer =
-      accountCheck?.user || findCustomerUser(incoming.userId, incoming.recipientPhone);
+    const isExplicitGuest =
+      Boolean(incoming.isGuestOrder) ||
+      incoming.userId === null ||
+      incoming.userId === undefined ||
+      String(incoming.userId || '').trim() === '';
+    const resolvedCustomer = isExplicitGuest
+      ? undefined
+      : accountCheck?.user || findCustomerUser(incoming.userId, recipientPhone);
+    const resolvedUserId = isExplicitGuest
+      ? null
+      : String(incoming.userId || resolvedCustomer?.id || '').trim() || null;
+    const resolvedGuestSessionId = isExplicitGuest
+      ? String(incoming.guestSessionId || '').trim() || null
+      : null;
 
     const nowIso = new Date().toISOString();
+    const generatedTrackingToken = crypto.randomBytes(16).toString('hex');
     const initialTimeline: OrderTimelineEntry[] =
       Array.isArray(incoming.timeline) && incoming.timeline.length > 0
         ? incoming.timeline
@@ -2043,7 +2094,17 @@ async function startServer() {
 
     const normalizedOrder: Order = {
       ...incoming,
-      userId: incoming.userId || resolvedCustomer?.id,
+      userId: resolvedUserId,
+      guestSessionId: resolvedGuestSessionId,
+      isGuestOrder: resolvedUserId === null,
+      trackingToken: generatedTrackingToken,
+      recipientName,
+      recipientPhone,
+      recipientEmail: recipientEmail || null,
+      deliveryAddress,
+      paymentMethod,
+      paymentStatus: 'unpaid',
+      paymentStatusLabel: 'Chưa thanh toán',
       createdAt: nowIso,
       pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
       promotionId: incoming.promotionId ?? null,
@@ -2054,8 +2115,8 @@ async function startServer() {
       timeline: initialTimeline,
     };
 
-    const exists = store.orders.some((o) => o.id === normalizedOrder.id);
-    if (!exists) {
+    const existingOrder = store.orders.find((o) => o.id === normalizedOrder.id);
+    if (!existingOrder) {
       store.orders = [normalizedOrder, ...store.orders];
 
       if (normalizedOrder.userId) {
@@ -2072,7 +2133,7 @@ async function startServer() {
       pushNotificationToStore(store, {
         userId: 'ROLE_STAFF',
         title: `Đơn hàng mới ${normalizedOrder.id}`,
-        message: `${normalizedOrder.recipientName} vừa đặt ${normalizedOrder.items.length} món (${normalizedOrder.total.toLocaleString('vi-VN')}đ).`,
+        message: `${normalizedOrder.recipientName}${normalizedOrder.userId ? '' : ' (Khách vãng lai)'} vừa đặt ${normalizedOrder.items.length} món (${normalizedOrder.total.toLocaleString('vi-VN')}đ).`,
         type: 'order',
         severity: 'info',
         audience: 'staff',
@@ -2081,7 +2142,7 @@ async function startServer() {
       pushNotificationToStore(store, {
         userId: 'ROLE_ADMIN',
         title: `Đơn hàng mới ${normalizedOrder.id}`,
-        message: `Khách ${normalizedOrder.recipientName} đặt đơn ${normalizedOrder.total.toLocaleString('vi-VN')}đ.`,
+        message: `${normalizedOrder.userId ? 'Khách' : 'Khách vãng lai'} ${normalizedOrder.recipientName} đặt đơn ${normalizedOrder.total.toLocaleString('vi-VN')}đ.`,
         type: 'order',
         severity: 'info',
         audience: 'admin',
@@ -2091,12 +2152,13 @@ async function startServer() {
       persistStore(store);
       void insertOrderMysql(normalizedOrder);
       console.log(
-        `🔔 [THÔNG BÁO] Đơn hàng mới ${normalizedOrder.id} từ ${normalizedOrder.recipientName}`
+        `🔔 [THÔNG BÁO] Đơn hàng mới ${normalizedOrder.id} từ ${normalizedOrder.recipientName} (user_id=${normalizedOrder.userId ?? 'NULL'})`
       );
     }
 
-    if (normalizedOrder.userId) {
-      invalidateRecommendationCache(normalizedOrder.userId);
+    const cacheActorId = normalizedOrder.userId || normalizedOrder.guestSessionId;
+    if (cacheActorId) {
+      invalidateRecommendationCache(cacheActorId);
     }
 
     const warningMsg =
@@ -2104,10 +2166,12 @@ async function startServer() {
         ? `Cảnh báo: Bạn đã có ${accountCheck.violationCount} lần vi phạm chính sách nhận hàng. Vui lòng nhận hàng đúng hẹn để tránh bị khóa tài khoản.`
         : null;
 
+    const finalOrder = existingOrder || normalizedOrder;
     res.status(201).json({
       ok: true,
-      orderId: normalizedOrder.id,
-      order: normalizedOrder,
+      orderId: finalOrder.id,
+      trackingToken: finalOrder.trackingToken || generatedTrackingToken,
+      order: finalOrder,
       totalOrders: store.orders.length,
       accountStatus: accountCheck?.accountStatus || 'active',
       violationCount: accountCheck?.violationCount || 0,
@@ -2116,17 +2180,65 @@ async function startServer() {
   });
 
   // 1e. GET /api/orders & GET /api/orders/:orderId - Tra cứu danh sách đơn và chi tiết + timeline realtime
+  const isAuthorizedOrderViewer = (
+    req: Request,
+    order: Order,
+    providedToken: string,
+    providedUserId: string,
+    providedPhone: string
+  ): { authorized: boolean; reason?: string } => {
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const staffSession = bearer ? verifyStaffToken(bearer) : null;
+    if (staffSession) {
+      return { authorized: true };
+    }
+
+    if (providedToken) {
+      if (order.trackingToken && safeEqualString(providedToken, order.trackingToken)) {
+        return { authorized: true };
+      }
+      return {
+        authorized: false,
+        reason: 'Mã xác thực theo dõi đơn hàng không hợp lệ hoặc đã hết hạn.',
+      };
+    }
+
+    if (order.isGuestOrder || !order.userId) {
+      return {
+        authorized: false,
+        reason: 'Vui lòng mở đúng liên kết theo dõi đơn hàng để xem chi tiết.',
+      };
+    }
+
+    if (providedUserId && order.userId === providedUserId) {
+      return { authorized: true };
+    }
+    const normOrderPhone = normalizePhoneNumber(order.recipientPhone || '');
+    const normProvidedPhone = normalizePhoneNumber(providedPhone);
+    if (normProvidedPhone && normOrderPhone && normProvidedPhone === normOrderPhone) {
+      return { authorized: true };
+    }
+
+    return {
+      authorized: false,
+      reason: 'Bạn không có quyền truy cập chi tiết đơn hàng này.',
+    };
+  };
+
   app.get('/api/orders', (_req, res) => {
     void runStuckOrderCheck();
-    const enriched = store.orders.map((o) => ({
-      ...o,
-      pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
-      createdAt: o.createdAt || (
-        ensureOrderTimeline(o).find((entry) => entry.status === 'pending')?.time ||
-        o.date
-      ),
-      timeline: ensureOrderTimeline(o),
-    }));
+    const enriched = store.orders.map((o) =>
+      sanitizeOrderForPublicResponse({
+        ...o,
+        pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
+        createdAt: o.createdAt || (
+          ensureOrderTimeline(o).find((entry) => entry.status === 'pending')?.time ||
+          o.date
+        ),
+        timeline: ensureOrderTimeline(o),
+      })
+    );
     res.json({ orders: enriched, total: enriched.length });
   });
 
@@ -2143,8 +2255,18 @@ async function startServer() {
       res.status(404).json({ error: 'Không tìm thấy đơn hàng.' });
       return;
     }
+
+    const token = String(req.query.token || '').trim();
+    const userId = String(req.query.userId || '').trim();
+    const phone = String(req.query.phone || '').trim();
+    const authCheck = isAuthorizedOrderViewer(req, found, token, userId, phone);
+    if (!authCheck.authorized) {
+      res.status(403).json({ error: authCheck.reason || 'Không có quyền truy cập đơn hàng này.' });
+      return;
+    }
+
     res.json({
-      order: {
+      order: sanitizeOrderForPublicResponse({
         ...found,
         pendingTimeoutMinutes: PENDING_TIMEOUT_MINUTES,
         createdAt: found.createdAt || (
@@ -2152,8 +2274,601 @@ async function startServer() {
           found.date
         ),
         timeline: ensureOrderTimeline(found),
-      },
+      }),
     });
+  });
+
+  const handleCustomerSelfCancel = (req: Request, res: Response) => {
+    const rawId = decodeURIComponent(String(req.params.orderId || '')).trim();
+    const normalizedLookup = rawId.replace(/^#/, '').toLowerCase();
+    const orderIdx = store.orders.findIndex(
+      (o) =>
+        o.id.toLowerCase() === rawId.toLowerCase() ||
+        o.id.replace(/^#/, '').toLowerCase() === normalizedLookup
+    );
+    if (orderIdx < 0) {
+      res.status(404).json({ error: 'Không tìm thấy đơn hàng cần hủy.' });
+      return;
+    }
+
+    const currentOrder = store.orders[orderIdx];
+    const token = String(req.body?.token || req.query?.token || '').trim();
+    const userId = String(req.body?.userId || req.query?.userId || '').trim();
+    const phone = String(req.body?.phone || req.query?.phone || '').trim();
+    const authCheck = isAuthorizedOrderViewer(req, currentOrder, token, userId, phone);
+    if (!authCheck.authorized) {
+      res.status(403).json({
+        error: authCheck.reason || 'Bạn không có quyền hủy đơn hàng này.',
+      });
+      return;
+    }
+
+    if (currentOrder.status !== 'pending') {
+      res.status(409).json({
+        error:
+          'Đơn hàng đã được quán xác nhận hoặc đang xử lý, không thể tự hủy. Vui lòng gọi 1900 6868 để được hỗ trợ.',
+      });
+      return;
+    }
+
+    const reason =
+      String(req.body?.reason || '')
+        .trim()
+        .slice(0, 200) || 'Khách hàng chủ động hủy đơn trước khi quán xác nhận';
+    const nowIso = new Date().toISOString();
+    const nextTimeline: OrderTimelineEntry[] = [
+      ...ensureOrderTimeline(currentOrder),
+      {
+        status: 'cancelled',
+        time: nowIso,
+        message: `Khách hàng đã hủy đơn — Lý do: ${reason}`,
+      },
+    ];
+
+    const updatedOrder: Order = {
+      ...currentOrder,
+      status: 'cancelled',
+      statusLabel: ORDER_STATUS_META.cancelled.label,
+      cancelReason: reason,
+      isDelayed: false,
+      timeline: nextTimeline,
+    };
+
+    store.orders[orderIdx] = updatedOrder;
+    if (updatedOrder.userId) {
+      pushNotificationToStore(store, {
+        userId: updatedOrder.userId,
+        title: `Đã hủy đơn hàng ${updatedOrder.id}`,
+        message: `Lý do: ${reason}`,
+        type: 'order',
+        severity: 'warning',
+        audience: 'customer',
+        orderId: updatedOrder.id,
+      });
+    }
+    pushNotificationToStore(store, {
+      userId: 'ROLE_STAFF',
+      title: `Khách đã hủy đơn ${updatedOrder.id}`,
+      message: `${updatedOrder.recipientName} vừa tự hủy đơn khi đang chờ xác nhận. Lý do: ${reason}`,
+      type: 'order',
+      severity: 'warning',
+      audience: 'staff',
+      orderId: updatedOrder.id,
+    });
+    pushNotificationToStore(store, {
+      userId: 'ROLE_ADMIN',
+      title: `Khách đã hủy đơn ${updatedOrder.id}`,
+      message: `${updatedOrder.recipientName} đã hủy đơn ${updatedOrder.id}.`,
+      type: 'order',
+      severity: 'warning',
+      audience: 'admin',
+      orderId: updatedOrder.id,
+    });
+
+    persistStore(store);
+    void updateOrderStatusMysql(
+      updatedOrder.id,
+      'cancelled',
+      currentOrder.staffId || '',
+      currentOrder.staffName || '',
+      nextTimeline,
+      { cancelReason: reason, isDelayed: false }
+    );
+
+    res.json({
+      ok: true,
+      order: sanitizeOrderForPublicResponse(updatedOrder),
+    });
+  };
+
+  app.post('/api/orders/:orderId/cancel', handleCustomerSelfCancel);
+  app.patch('/api/orders/:orderId/cancel', handleCustomerSelfCancel);
+
+  // ============================================================================
+  // 1e-bis. VNPAY SANDBOX PAYMENT APIs (Tạo URL thanh toán + Xác thực Return/IPN)
+  // ============================================================================
+  const formatVnPayDate = (d: Date): string => {
+    const vn = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return (
+      `${vn.getUTCFullYear()}${pad(vn.getUTCMonth() + 1)}${pad(vn.getUTCDate())}` +
+      `${pad(vn.getUTCHours())}${pad(vn.getUTCMinutes())}${pad(vn.getUTCSeconds())}`
+    );
+  };
+
+  const formatVnPayReadableTime = (raw: string): string => {
+    if (!/^\d{14}$/.test(raw)) return raw || '';
+    const y = raw.slice(0, 4);
+    const m = raw.slice(4, 6);
+    const d = raw.slice(6, 8);
+    const hh = raw.slice(8, 10);
+    const mm = raw.slice(10, 12);
+    const ss = raw.slice(12, 14);
+    return `${hh}:${mm}:${ss} - ${d}/${m}/${y}`;
+  };
+
+  const buildSortedVnpSignData = (rawParams: Record<string, string>): string => {
+    const keys = Object.keys(rawParams)
+      .filter((k) => {
+        if (!k || k === 'vnp_SecureHash' || k === 'vnp_SecureHashType') return false;
+        const val = rawParams[k];
+        return val !== undefined && val !== null && val !== '';
+      })
+      .sort();
+    return keys
+      .map(
+        (k) =>
+          `${encodeURIComponent(k)}=${encodeURIComponent(rawParams[k]).replace(/%20/g, '+')}`
+      )
+      .join('&');
+  };
+
+  const signVnpSha512 = (signData: string, secret: string): string =>
+    crypto
+      .createHmac('sha512', secret)
+      .update(Buffer.from(signData, 'utf-8'))
+      .digest('hex');
+
+  const getVnPayConfig = () => {
+    const tmnCode = String(process.env.VNP_TMN_CODE || '').trim();
+    const hashSecret = String(process.env.VNP_HASH_SECRET || '').trim();
+    const vnpUrl =
+      String(process.env.VNP_URL || '').trim() ||
+      'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
+    const isRealSandbox = Boolean(tmnCode && hashSecret);
+    return {
+      tmnCode,
+      hashSecret,
+      vnpUrl,
+      isRealSandbox,
+      effectiveSecret: hashSecret || SESSION_SIGNING_KEY,
+    };
+  };
+
+  const resolveRequestOrigin = (req: Request): string => {
+    const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http')
+      .split(',')[0]
+      .trim();
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.get('host') || 'localhost:3000')
+      .split(',')[0]
+      .trim();
+    const safeProto = protoHeader === 'https' ? 'https' : 'http';
+    return `${safeProto}://${hostHeader}`;
+  };
+
+  const createSandboxPreviewSig = (orderId: string, txnRef: string, amountVnd: number): string =>
+    crypto
+      .createHmac('sha256', SESSION_SIGNING_KEY)
+      .update(`${orderId}|${txnRef}|${amountVnd}`)
+      .digest('hex');
+
+  const resolveVnpayErrorMessage = (code: string): string => {
+    switch (code) {
+      case '07':
+        return 'Trừ tiền thành công nhưng giao dịch bị nghi ngờ (liên quan tới lừa đảo, giao dịch bất thường).';
+      case '09':
+        return 'Thẻ/Tài khoản chưa đăng ký dịch vụ InternetBanking tại ngân hàng.';
+      case '10':
+        return 'Khách hàng xác thực thông tin thẻ/tài khoản không đúng quá 3 lần.';
+      case '11':
+        return 'Đã hết hạn chờ thanh toán. Vui lòng thực hiện lại giao dịch.';
+      case '12':
+        return 'Thẻ/Tài khoản của khách hàng đang bị khóa.';
+      case '13':
+        return 'Quý khách nhập sai mật khẩu xác thực giao dịch (OTP).';
+      case '24':
+        return 'Khách hàng đã hủy giao dịch thanh toán VNPay.';
+      case '51':
+        return 'Tài khoản của quý khách không đủ số dư để thực hiện giao dịch.';
+      case '65':
+        return 'Tài khoản của quý khách đã vượt quá hạn mức giao dịch trong ngày.';
+      case '75':
+        return 'Ngân hàng thanh toán đang bảo trì.';
+      case '79':
+        return 'Quý khách nhập sai mật khẩu thanh toán quá số lần quy định.';
+      default:
+        return `Giao dịch thanh toán VNPay không thành công (Mã phản hồi: ${code || 'UNKNOWN'}).`;
+    }
+  };
+
+  app.post('/api/payment/create_payment_url', (req, res) => {
+    const rawOrderId = String(req.body?.orderId || '').trim();
+    const token = String(req.body?.token || '').trim();
+    const userId = String(req.body?.userId || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const bankCode = String(req.body?.bankCode || '').trim();
+
+    if (!rawOrderId) {
+      res.status(400).json({ ok: false, error: 'Thiếu mã đơn hàng để tạo thanh toán VNPay.' });
+      return;
+    }
+
+    const normalizedLookup = rawOrderId.replace(/^#/, '').toLowerCase();
+    const orderIdx = store.orders.findIndex(
+      (o) =>
+        o.id.toLowerCase() === rawOrderId.toLowerCase() ||
+        o.id.replace(/^#/, '').toLowerCase() === normalizedLookup
+    );
+    if (orderIdx < 0) {
+      res.status(404).json({ ok: false, error: 'Không tìm thấy đơn hàng.' });
+      return;
+    }
+
+    const order = store.orders[orderIdx];
+    const authCheck = isAuthorizedOrderViewer(req, order, token, userId, phone);
+    if (!authCheck.authorized) {
+      res.status(403).json({
+        ok: false,
+        error: authCheck.reason || 'Bạn không có quyền thanh toán đơn hàng này.',
+      });
+      return;
+    }
+
+    if (order.status === 'cancelled') {
+      res.status(409).json({ ok: false, error: 'Đơn hàng đã bị hủy, không thể thanh toán.' });
+      return;
+    }
+    if (order.paymentStatus === 'paid') {
+      res.status(409).json({ ok: false, error: 'Đơn hàng này đã được thanh toán trước đó.' });
+      return;
+    }
+
+    const amountVnd = Math.max(1000, Math.round(Number(order.total) || 0));
+    const cleanRefPrefix = order.id.replace(/[^A-Za-z0-9]/g, '') || 'DAUORDER';
+    const txnRef = `${cleanRefPrefix}_${Date.now()}`;
+    store.orders[orderIdx] = {
+      ...order,
+      vnpayTxnRef: txnRef,
+      paymentStatus: 'unpaid',
+      paymentStatusLabel: 'Chờ thanh toán VNPay',
+    };
+    persistStore(store);
+    void updateOrderPaymentMysql(order.id, {
+      paymentStatus: 'unpaid',
+      vnpayTxnRef: txnRef,
+    });
+
+    const cfg = getVnPayConfig();
+    const requestOrigin = resolveRequestOrigin(req);
+    const returnUrl =
+      String(process.env.VNP_RETURN_URL || '').trim() ||
+      `${requestOrigin}/payment/vnpay-return`;
+
+    if (cfg.isRealSandbox) {
+      const forwardedIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+      const clientIp = forwardedIp || req.socket.remoteAddress || '127.0.0.1';
+      const vnpParams: Record<string, string> = {
+        vnp_Version: '2.1.0',
+        vnp_Command: 'pay',
+        vnp_TmnCode: cfg.tmnCode,
+        vnp_Locale: 'vn',
+        vnp_CurrCode: 'VND',
+        vnp_TxnRef: txnRef,
+        vnp_OrderInfo: `Thanh toan don hang ${cleanRefPrefix} tai DAU Tea`,
+        vnp_OrderType: 'other',
+        vnp_Amount: String(amountVnd * 100),
+        vnp_ReturnUrl: returnUrl,
+        vnp_IpAddr: clientIp === '::1' ? '127.0.0.1' : clientIp,
+        vnp_CreateDate: formatVnPayDate(new Date()),
+      };
+      if (bankCode) {
+        vnpParams.vnp_BankCode = bankCode;
+      }
+
+      const signData = buildSortedVnpSignData(vnpParams);
+      const secureHash = signVnpSha512(signData, cfg.hashSecret);
+      const paymentUrl = `${cfg.vnpUrl}?${signData}&vnp_SecureHash=${secureHash}`;
+
+      res.json({
+        ok: true,
+        mode: 'vnpay_sandbox',
+        paymentUrl,
+        txnRef,
+        orderId: order.id,
+        amount: amountVnd,
+      });
+      return;
+    }
+
+    // Chế độ VNPay Sandbox Preview tích hợp sẵn khi chưa cấu hình VNP_TMN_CODE / VNP_HASH_SECRET
+    const sig = createSandboxPreviewSig(order.id, txnRef, amountVnd);
+    const previewQuery = new URLSearchParams({
+      orderId: order.id,
+      txnRef,
+      amount: String(amountVnd),
+      sig,
+    });
+    if (order.recipientEmail) {
+      previewQuery.set('email', order.recipientEmail);
+    }
+
+    res.json({
+      ok: true,
+      mode: 'local_sandbox_preview',
+      paymentUrl: `/vnpay-sandbox?${previewQuery.toString()}`,
+      txnRef,
+      orderId: order.id,
+      amount: amountVnd,
+    });
+  });
+
+  app.post('/api/payment/sandbox_complete', (req, res) => {
+    const cfg = getVnPayConfig();
+    if (cfg.isRealSandbox) {
+      res.status(400).json({
+        ok: false,
+        error: 'Hệ thống đang dùng VNPay Sandbox chính thức, không hỗ trợ mô phỏng nội bộ.',
+      });
+      return;
+    }
+
+    const orderId = String(req.body?.orderId || '').trim();
+    const txnRef = String(req.body?.txnRef || '').trim();
+    const amountVnd = Math.round(Number(req.body?.amount) || 0);
+    const sig = String(req.body?.sig || '').trim();
+    const bankCode = String(req.body?.bankCode || 'NCB').trim() || 'NCB';
+    const outcome = String(req.body?.outcome || 'success').trim();
+
+    const expectedSig = createSandboxPreviewSig(orderId, txnRef, amountVnd);
+    if (!orderId || !txnRef || !amountVnd || !safeEqualString(sig, expectedSig)) {
+      res.status(403).json({
+        ok: false,
+        error: 'Phiên giao dịch VNPay Sandbox không hợp lệ hoặc đã bị chỉnh sửa.',
+      });
+      return;
+    }
+
+    const responseCode = outcome === 'success' ? '00' : '24';
+    const payDate = formatVnPayDate(new Date());
+    const transactionNo = outcome === 'success' ? `${Math.floor(14000000 + Math.random() * 85000000)}` : '0';
+    const cleanPrefix = orderId.replace(/[^A-Za-z0-9]/g, '') || 'DAUORDER';
+
+    const returnParams: Record<string, string> = {
+      vnp_Amount: String(amountVnd * 100),
+      vnp_BankCode: bankCode,
+      vnp_BankTranNo: outcome === 'success' ? `VNP${Date.now().toString().slice(-8)}` : '',
+      vnp_CardType: 'ATM',
+      vnp_OrderInfo: `Thanh toan don hang ${cleanPrefix} tai DAU Tea`,
+      vnp_PayDate: payDate,
+      vnp_ResponseCode: responseCode,
+      vnp_TmnCode: 'SANDBOX_PREVIEW',
+      vnp_TransactionNo: transactionNo,
+      vnp_TransactionStatus: responseCode,
+      vnp_TxnRef: txnRef,
+    };
+
+    const signData = buildSortedVnpSignData(returnParams);
+    const secureHash = signVnpSha512(signData, cfg.effectiveSecret);
+
+    res.json({
+      ok: true,
+      returnUrl: `/payment/vnpay-return?${signData}&vnp_SecureHash=${secureHash}`,
+    });
+  });
+
+  const handleVnpayCallback = (req: Request, res: Response, isIpn: boolean) => {
+    const cfg = getVnPayConfig();
+    const rawParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.query)) {
+      if (k.startsWith('vnp_') && typeof v === 'string') {
+        rawParams[k] = v;
+      }
+    }
+
+    const receivedHash = rawParams.vnp_SecureHash || '';
+    const signData = buildSortedVnpSignData(rawParams);
+    const computedHash = signVnpSha512(signData, cfg.effectiveSecret);
+
+    if (!receivedHash || !safeEqualString(receivedHash.toLowerCase(), computedHash.toLowerCase())) {
+      if (isIpn) {
+        res.json({ RspCode: '97', Message: 'Invalid Checksum' });
+      } else {
+        res.status(400).json({
+          ok: false,
+          success: false,
+          error: 'Chữ ký số VNPay (vnp_SecureHash) không hợp lệ. Giao dịch bị từ chối.',
+        });
+      }
+      return;
+    }
+
+    const txnRef = rawParams.vnp_TxnRef || '';
+    const vnpAmount = Number(rawParams.vnp_Amount || 0);
+    const responseCode = rawParams.vnp_ResponseCode || '';
+    const transactionStatus = rawParams.vnp_TransactionStatus || responseCode;
+    const transactionNo = rawParams.vnp_TransactionNo || '';
+    const payDate = rawParams.vnp_PayDate || formatVnPayDate(new Date());
+    const bankCode = rawParams.vnp_BankCode || '';
+
+    const txnOrderPrefix = txnRef.split('_')[0]?.toLowerCase() || '';
+    const orderIdx = store.orders.findIndex(
+      (o) =>
+        (o.vnpayTxnRef && o.vnpayTxnRef === txnRef) ||
+        (txnOrderPrefix && o.id.replace(/[^A-Za-z0-9]/g, '').toLowerCase() === txnOrderPrefix)
+    );
+
+    if (orderIdx < 0) {
+      if (isIpn) {
+        res.json({ RspCode: '01', Message: 'Order not found' });
+      } else {
+        res.status(404).json({
+          ok: false,
+          success: false,
+          error: 'Không tìm thấy đơn hàng tương ứng với mã giao dịch VNPay.',
+        });
+      }
+      return;
+    }
+
+    const currentOrder = store.orders[orderIdx];
+    const expectedVnpAmount = Math.round(Number(currentOrder.total) || 0) * 100;
+    if (!Number.isFinite(vnpAmount) || vnpAmount !== expectedVnpAmount) {
+      if (isIpn) {
+        res.json({ RspCode: '04', Message: 'Invalid amount' });
+      } else {
+        res.status(400).json({
+          ok: false,
+          success: false,
+          error: 'Số tiền thanh toán từ VNPay không khớp với giá trị đơn hàng.',
+        });
+      }
+      return;
+    }
+
+    const isSuccess = responseCode === '00' && transactionStatus === '00';
+    const alreadyPaid = currentOrder.paymentStatus === 'paid';
+    const nowIso = new Date().toISOString();
+
+    let updatedOrder = currentOrder;
+    if (isSuccess && !alreadyPaid) {
+      const emailPart = currentOrder.recipientEmail
+        ? ` — Hóa đơn đã được gửi đến email ${currentOrder.recipientEmail}`
+        : '';
+      const nextTimeline: OrderTimelineEntry[] = [
+        ...ensureOrderTimeline(currentOrder),
+        {
+          status: currentOrder.status,
+          time: nowIso,
+          message: `Thanh toán VNPay thành công (Mã GD: ${transactionNo || txnRef})${emailPart}`,
+        },
+      ];
+      updatedOrder = {
+        ...currentOrder,
+        paymentStatus: 'paid',
+        paymentStatusLabel: 'Đã thanh toán',
+        vnpayTransactionNo: transactionNo || txnRef,
+        vnpayTxnRef: txnRef,
+        vnpayPayDate: payDate,
+        vnpayBankCode: bankCode || 'VNPAY',
+        vnpayResponseCode: '00',
+        invoiceEmailSent: Boolean(currentOrder.recipientEmail),
+        timeline: nextTimeline,
+      };
+      store.orders[orderIdx] = updatedOrder;
+
+      pushNotificationToStore(store, {
+        userId: 'ROLE_STAFF',
+        title: `Đơn ${updatedOrder.id} đã thanh toán VNPay`,
+        message: `Khách ${updatedOrder.recipientName} đã thanh toán ${updatedOrder.total.toLocaleString('vi-VN')}đ qua VNPay (Mã GD: ${transactionNo || txnRef}).`,
+        type: 'order',
+        severity: 'info',
+        audience: 'staff',
+        orderId: updatedOrder.id,
+      });
+      if (updatedOrder.userId) {
+        pushNotificationToStore(store, {
+          userId: updatedOrder.userId,
+          title: `Thanh toán VNPay thành công (${updatedOrder.id})`,
+          message: updatedOrder.recipientEmail
+            ? `Hóa đơn giao dịch ${transactionNo || txnRef} đã được gửi tới ${updatedOrder.recipientEmail}.`
+            : `Giao dịch ${transactionNo || txnRef} đã được xác nhận.`,
+          type: 'order',
+          severity: 'info',
+          audience: 'customer',
+          orderId: updatedOrder.id,
+        });
+      }
+
+      persistStore(store);
+      void updateOrderPaymentMysql(updatedOrder.id, {
+        paymentStatus: 'paid',
+        vnpayTransactionNo: updatedOrder.vnpayTransactionNo,
+        vnpayTxnRef: updatedOrder.vnpayTxnRef,
+        vnpayPayDate: updatedOrder.vnpayPayDate,
+        vnpayBankCode: updatedOrder.vnpayBankCode,
+        vnpayResponseCode: '00',
+        timeline: nextTimeline,
+      });
+    } else if (!isSuccess && !alreadyPaid && currentOrder.paymentStatus !== 'failed') {
+      const failReason = resolveVnpayErrorMessage(responseCode);
+      const nextTimeline: OrderTimelineEntry[] = [
+        ...ensureOrderTimeline(currentOrder),
+        {
+          status: currentOrder.status,
+          time: nowIso,
+          message: `Thanh toán VNPay thất bại: ${failReason}`,
+        },
+      ];
+      updatedOrder = {
+        ...currentOrder,
+        paymentStatus: 'failed',
+        paymentStatusLabel: 'Thanh toán thất bại',
+        vnpayTransactionNo: transactionNo || null,
+        vnpayTxnRef: txnRef,
+        vnpayPayDate: payDate,
+        vnpayBankCode: bankCode || null,
+        vnpayResponseCode: responseCode,
+        timeline: nextTimeline,
+      };
+      store.orders[orderIdx] = updatedOrder;
+      persistStore(store);
+      void updateOrderPaymentMysql(updatedOrder.id, {
+        paymentStatus: 'failed',
+        vnpayTransactionNo: updatedOrder.vnpayTransactionNo,
+        vnpayTxnRef: updatedOrder.vnpayTxnRef,
+        vnpayPayDate: updatedOrder.vnpayPayDate,
+        vnpayBankCode: updatedOrder.vnpayBankCode,
+        vnpayResponseCode: responseCode,
+        timeline: nextTimeline,
+      });
+    }
+
+    if (isIpn) {
+      res.json({ RspCode: '00', Message: 'Confirm Success' });
+      return;
+    }
+
+    const emailNotice =
+      isSuccess && updatedOrder.recipientEmail
+        ? `Hóa đơn đã được gửi đến email của bạn (${updatedOrder.recipientEmail}).`
+        : null;
+
+    res.json({
+      ok: true,
+      success: isSuccess,
+      order: sanitizeOrderForPublicResponse(updatedOrder),
+      trackingToken: updatedOrder.trackingToken || null,
+      transactionNo: updatedOrder.vnpayTransactionNo || transactionNo || txnRef,
+      txnRef,
+      amount: updatedOrder.total,
+      payDate,
+      formattedPayDate: formatVnPayReadableTime(payDate),
+      bankCode: updatedOrder.vnpayBankCode || bankCode || 'VNPAY',
+      responseCode,
+      message: isSuccess
+        ? 'Thanh toán thành công qua cổng VNPay Sandbox.'
+        : resolveVnpayErrorMessage(responseCode),
+      invoiceEmail: updatedOrder.recipientEmail || null,
+      emailNotice,
+    });
+  };
+
+  app.get('/api/payment/vnpay_return', (req, res) => {
+    handleVnpayCallback(req, res, false);
+  });
+
+  app.get('/api/payment/vnpay_ipn', (req, res) => {
+    handleVnpayCallback(req, res, true);
   });
 
   // 1f. STAFF APIs: GET /api/staff/orders, GET /api/staff/notifications, PATCH /api/staff/orders/:orderId/status

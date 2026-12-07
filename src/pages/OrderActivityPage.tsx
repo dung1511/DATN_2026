@@ -1,18 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Order, ScreenRoute, UserProfile } from '../types';
-import { formatVnd } from '../data/dauData';
-import { SafeImage } from '../components/SafeImage';
-import { StatusTimeline } from '../components/StatusTimeline';
-import { isTerminalOrderStatus, ORDER_STATUS_META } from '../utils/orderStatus';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Order, OrderStatus, ScreenRoute, UserProfile } from '../types';
+import { OrderTimeline } from '../components/OrderTimeline';
+import { OrderInfoCard } from '../components/OrderInfoCard';
+import { OrderItemsList } from '../components/OrderItemsList';
+import {
+  isTerminalOrderStatus,
+  ORDER_STATUS_META,
+  ORDER_WORKFLOW_STEPS,
+} from '../utils/orderStatus';
 
 interface OrderActivityPageProps {
   user: UserProfile | null;
   orderId: string | null;
+  trackingMode?: 'member' | 'guest';
+  trackingToken?: string | null;
   fallbackOrders: Order[];
   onSelectOrderId: (id: string) => void;
   onSyncOrder?: (updatedOrder: Order) => void;
   onNavigate: (route: ScreenRoute) => void;
 }
+
+const GUEST_TOKENS_SESSION_KEY = 'dau_guest_tracking_tokens';
 
 function normalizePhone(phone?: string): string {
   return String(phone || '').replace(/[\s.-]/g, '').trim();
@@ -27,24 +36,80 @@ function isOrderOwnedByUser(order: Order, user: UserProfile | null): boolean {
   return Boolean(userPhone && orderPhone && userPhone === orderPhone);
 }
 
+function readStoredGuestToken(orderId: string | null): string | null {
+  if (!orderId) return null;
+  try {
+    const raw = sessionStorage.getItem(GUEST_TOKENS_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, string>;
+    const normalizedKey = orderId.replace(/^#/, '').toLowerCase();
+    return parsed[orderId] || parsed[normalizedKey] || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredGuestToken(orderId: string | null, token: string | null): void {
+  if (!orderId || !token) return;
+  try {
+    const raw = sessionStorage.getItem(GUEST_TOKENS_SESSION_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const normalizedKey = orderId.replace(/^#/, '').toLowerCase();
+    parsed[orderId] = token;
+    parsed[normalizedKey] = token;
+    sessionStorage.setItem(GUEST_TOKENS_SESSION_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
   user,
   orderId,
+  trackingMode = 'member',
+  trackingToken = null,
   fallbackOrders,
   onSelectOrderId,
   onSyncOrder,
   onNavigate,
 }) => {
+  const isGuestMode = trackingMode === 'guest';
   const isAuthenticated = Boolean(user && user.isSignedIn);
+  const canAccessPage = isGuestMode || isAuthenticated;
 
-  const authorizedFallbackOrders = useMemo(
-    () => (isAuthenticated ? fallbackOrders.filter((o) => isOrderOwnedByUser(o, user)) : []),
-    [fallbackOrders, isAuthenticated, user]
-  );
+  const effectiveToken = useMemo(() => {
+    if (trackingToken && trackingToken.trim()) return trackingToken.trim();
+    if (typeof window !== 'undefined') {
+      const urlToken = new URLSearchParams(window.location.search).get('token');
+      if (urlToken && urlToken.trim()) return urlToken.trim();
+    }
+    return readStoredGuestToken(orderId);
+  }, [orderId, trackingToken]);
+
+  useEffect(() => {
+    if (orderId && effectiveToken) {
+      saveStoredGuestToken(orderId, effectiveToken);
+    }
+  }, [effectiveToken, orderId]);
+
+  const authorizedFallbackOrders = useMemo(() => {
+    if (isGuestMode) {
+      if (!orderId) return [];
+      const norm = orderId.replace(/^#/, '').toLowerCase();
+      return fallbackOrders.filter(
+        (o) =>
+          o.id.toLowerCase() === orderId.toLowerCase() ||
+          o.id.replace(/^#/, '').toLowerCase() === norm
+      );
+    }
+    return isAuthenticated
+      ? fallbackOrders.filter((o) => isOrderOwnedByUser(o, user))
+      : [];
+  }, [fallbackOrders, isAuthenticated, isGuestMode, orderId, user]);
 
   const [order, setOrder] = useState<Order | null>(() => {
-    if (!isAuthenticated) return null;
-    if (!orderId) return authorizedFallbackOrders[0] || null;
+    if (!canAccessPage) return null;
+    if (!orderId) return isGuestMode ? null : authorizedFallbackOrders[0] || null;
     const norm = orderId.replace(/^#/, '').toLowerCase();
     return (
       authorizedFallbackOrders.find(
@@ -54,20 +119,65 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
       ) || null
     );
   });
-  const [recentOrders, setRecentOrders] = useState<Order[]>(authorizedFallbackOrders);
-  const [loading, setLoading] = useState(Boolean(isAuthenticated && orderId));
+  const [recentOrders, setRecentOrders] = useState<Order[]>(
+    isGuestMode ? [] : authorizedFallbackOrders
+  );
+  const [loading, setLoading] = useState(Boolean(canAccessPage && orderId));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState(() => Date.now());
   const [countdownRefetched, setCountdownRefetched] = useState<string | null>(null);
   const [redirectCountdown, setRedirectCountdown] = useState(3);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
-  const activeOrderId = isAuthenticated
-    ? orderId || order?.id || recentOrders[0]?.id || null
-    : null;
+  // Toast thông báo nổi ở góc màn hình khi trạng thái đơn thay đổi qua Polling
+  const prevStatusRef = useRef<{ orderId: string; status: OrderStatus } | null>(null);
+  const [statusToast, setStatusToast] = useState<{
+    keyId: number;
+    title: string;
+    subtitle: string;
+    emoji: string;
+    isCancelled?: boolean;
+  } | null>(null);
 
-  // Chốt chặn bảo vệ: xóa sạch state nhạy cảm & tự động chuyển hướng nếu chưa đăng nhập
+  const activeOrderId = !canAccessPage
+    ? null
+    : isGuestMode
+    ? orderId || order?.id || null
+    : orderId || order?.id || recentOrders[0]?.id || null;
+
+  const triggerStatusChangeToast = useCallback(
+    (nextOrder: Order, forceLabel?: string) => {
+      const meta = ORDER_STATUS_META[nextOrder.status] || ORDER_STATUS_META.pending;
+      const stepDef = ORDER_WORKFLOW_STEPS.find((s) => s.status === nextOrder.status);
+      const emoji =
+        nextOrder.status === 'cancelled'
+          ? '⚠️'
+          : stepDef?.emoji || (nextOrder.status === 'delivered' ? '🎉' : '🍵');
+      const latestMsg =
+        nextOrder.timeline?.[nextOrder.timeline.length - 1]?.message || '';
+      setStatusToast({
+        keyId: Date.now(),
+        title: forceLabel || `Đơn ${nextOrder.id}: ${meta.label}`,
+        subtitle: latestMsg || 'Trạng thái đơn hàng vừa được cập nhật theo thời gian thực.',
+        emoji,
+        isCancelled: nextOrder.status === 'cancelled',
+      });
+    },
+    []
+  );
+
   useEffect(() => {
-    if (isAuthenticated) {
+    if (!statusToast) return;
+    const timer = window.setTimeout(() => {
+      setStatusToast(null);
+    }, 4800);
+    return () => window.clearTimeout(timer);
+  }, [statusToast]);
+
+  // Chốt chặn bảo vệ chỉ áp dụng cho chế độ Thành viên (/activity), KHÔNG khóa Khách vãng lai (/track-order)
+  useEffect(() => {
+    if (canAccessPage) {
       setRedirectCountdown(3);
       return;
     }
@@ -87,35 +197,70 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
       window.clearInterval(interval);
       window.clearTimeout(redirectTimer);
     };
-  }, [isAuthenticated, onNavigate]);
+  }, [canAccessPage, onNavigate]);
 
   const fetchOrderDetail = useCallback(
     async (targetId: string, silent = false) => {
-      if (!isAuthenticated) return;
+      if (!canAccessPage) return;
       if (!silent) setLoading(true);
       try {
-        const res = await fetch(
-          `/api/orders/${encodeURIComponent(targetId)}`
-        );
+        const params = new URLSearchParams();
+        if (effectiveToken) {
+          params.set('token', effectiveToken);
+        }
+        if (isAuthenticated && user) {
+          if (user.id) params.set('userId', user.id);
+          if (user.phone) params.set('phone', user.phone);
+        }
+        const queryString = params.toString();
+        const url = `/api/orders/${encodeURIComponent(targetId)}${
+          queryString ? `?${queryString}` : ''
+        }`;
+
+        const res = await fetch(url);
         if (!res.ok) {
           if (res.status === 404) {
+            setErrorMessage(`Không tìm thấy đơn hàng ${targetId} trên hệ thống.`);
+            setOrder(null);
+          } else if (res.status === 403) {
+            const errBody = await res.json().catch(() => ({}));
             setErrorMessage(
-              `Không tìm thấy đơn hàng ${targetId} trên hệ thống.`
+              errBody?.error ||
+                'Liên kết theo dõi không hợp lệ hoặc bạn không có quyền xem đơn hàng này.'
             );
+            setOrder(null);
           }
           return;
         }
         const data = await res.json();
         if (data.order) {
           const freshOrder = data.order as Order;
-          const isFallbackOwned = authorizedFallbackOrders.some((f) => f.id === freshOrder.id);
-          if (!isOrderOwnedByUser(freshOrder, user) && !isFallbackOwned) {
-            setOrder(null);
-            setErrorMessage('Bạn không có quyền xem chi tiết đơn hàng này.');
-            return;
+          if (!isGuestMode && !effectiveToken) {
+            const isFallbackOwned = authorizedFallbackOrders.some(
+              (f) => f.id === freshOrder.id
+            );
+            if (!isOrderOwnedByUser(freshOrder, user) && !isFallbackOwned) {
+              setOrder(null);
+              setErrorMessage('Bạn không có quyền xem chi tiết đơn hàng này.');
+              return;
+            }
           }
+
+          if (
+            prevStatusRef.current &&
+            prevStatusRef.current.orderId === freshOrder.id &&
+            prevStatusRef.current.status !== freshOrder.status
+          ) {
+            triggerStatusChangeToast(freshOrder);
+          }
+          prevStatusRef.current = {
+            orderId: freshOrder.id,
+            status: freshOrder.status,
+          };
+
           setOrder(freshOrder);
           setErrorMessage(null);
+          setCancelError(null);
           onSyncOrder?.(freshOrder);
         }
       } catch {
@@ -124,12 +269,21 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
         if (!silent) setLoading(false);
       }
     },
-    [authorizedFallbackOrders, isAuthenticated, onSyncOrder, user]
+    [
+      authorizedFallbackOrders,
+      canAccessPage,
+      effectiveToken,
+      isAuthenticated,
+      isGuestMode,
+      onSyncOrder,
+      triggerStatusChangeToast,
+      user,
+    ]
   );
 
-  // Tải danh sách đơn gần đây thuộc về tài khoản đang đăng nhập
+  // Tải danh sách đơn gần đây cho Thành viên đã đăng nhập
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (isGuestMode || !isAuthenticated) return;
     fetch('/api/orders')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -141,17 +295,21 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
             setRecentOrders(ownedOrders);
             if (!orderId && !order) {
               setOrder(ownedOrders[0]);
+              prevStatusRef.current = {
+                orderId: ownedOrders[0].id,
+                status: ownedOrders[0].status,
+              };
               onSelectOrderId(ownedOrders[0].id);
             }
           }
         }
       })
       .catch(() => undefined);
-  }, [isAuthenticated, onSelectOrderId, order, orderId, user]);
+  }, [isAuthenticated, isGuestMode, onSelectOrderId, order, orderId, user]);
 
-  // Fetch ngay khi activeOrderId thay đổi (chỉ khi đã đăng nhập)
+  // Fetch ngay khi activeOrderId thay đổi
   useEffect(() => {
-    if (!isAuthenticated || !activeOrderId) {
+    if (!canAccessPage || !activeOrderId) {
       setLoading(false);
       return;
     }
@@ -163,20 +321,24 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     );
     if (localMatch && (!order || order.id !== localMatch.id)) {
       setOrder(localMatch);
+      prevStatusRef.current = {
+        orderId: localMatch.id,
+        status: localMatch.status,
+      };
     }
     void fetchOrderDetail(activeOrderId, false);
-  }, [activeOrderId, authorizedFallbackOrders, fetchOrderDetail, isAuthenticated]);
+  }, [activeOrderId, authorizedFallbackOrders, canAccessPage, fetchOrderDetail]);
 
   // Polling realtime mỗi 3 giây khi đơn chưa kết thúc
   useEffect(() => {
-    if (!isAuthenticated || !activeOrderId) return;
+    if (!canAccessPage || !activeOrderId) return;
     if (order && isTerminalOrderStatus(order.status)) return;
 
     const timer = window.setInterval(() => {
       void fetchOrderDetail(activeOrderId, true);
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [activeOrderId, fetchOrderDetail, isAuthenticated, order]);
+  }, [activeOrderId, canAccessPage, fetchOrderDetail, order]);
 
   useEffect(() => {
     if (order?.status !== 'pending') return;
@@ -208,6 +370,49 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     void fetchOrderDetail(activeOrderId, true);
   }, [activeOrderId, countdownRefetched, fetchOrderDetail, order?.status, pendingDeadlineSeconds]);
 
+  const handleCancelOrder = useCallback(
+    async (reason: string) => {
+      if (!order || cancelling) return;
+      setCancelling(true);
+      setCancelError(null);
+      try {
+        const res = await fetch(`/api/orders/${encodeURIComponent(order.id)}/cancel`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            reason,
+            token: effectiveToken || undefined,
+            userId: isAuthenticated && user?.id ? user.id : undefined,
+            phone: isAuthenticated && user?.phone ? user.phone : undefined,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setCancelError(
+            data?.error || 'Không thể hủy đơn hàng lúc này. Vui lòng thử lại hoặc gọi quán.'
+          );
+          if (res.status === 409) {
+            void fetchOrderDetail(order.id, true);
+          }
+          return;
+        }
+        if (data.order) {
+          const updated = data.order as Order;
+          prevStatusRef.current = { orderId: updated.id, status: updated.status };
+          setOrder(updated);
+          setRecentOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+          onSyncOrder?.(updated);
+          triggerStatusChangeToast(updated, `Đã hủy đơn ${updated.id} thành công`);
+        }
+      } catch {
+        setCancelError('Không thể kết nối máy chủ để hủy đơn. Vui lòng thử lại.');
+      } finally {
+        setCancelling(false);
+      }
+    },
+    [cancelling, effectiveToken, fetchOrderDetail, isAuthenticated, onSyncOrder, order, triggerStatusChangeToast, user?.id, user?.phone]
+  );
+
   const statusMeta = useMemo(
     () =>
       order
@@ -233,15 +438,21 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
     Boolean(timeoutCancellationMessage?.toLowerCase().includes('tự động hủy'));
 
   const switchableOrders = useMemo(() => {
-    if (!isAuthenticated) return [];
+    if (isGuestMode || !isAuthenticated) return [];
     const map = new Map<string, Order>();
     for (const o of [...recentOrders, ...authorizedFallbackOrders]) {
       if (!map.has(o.id)) map.set(o.id, o);
     }
     return Array.from(map.values()).slice(0, 6);
-  }, [authorizedFallbackOrders, isAuthenticated, recentOrders]);
+  }, [authorizedFallbackOrders, isAuthenticated, isGuestMode, recentOrders]);
 
-  if (!isAuthenticated) {
+  const trackingShareUrl = useMemo(() => {
+    if (!isGuestMode || !order || typeof window === 'undefined') return null;
+    const base = `${window.location.origin}/track-order/${encodeURIComponent(order.id)}`;
+    return effectiveToken ? `${base}?token=${encodeURIComponent(effectiveToken)}` : base;
+  }, [effectiveToken, isGuestMode, order]);
+
+  if (!canAccessPage) {
     return (
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
         <div
@@ -282,7 +493,7 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 relative">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-outline-variant/40 pb-5">
         <div className="space-y-1.5">
@@ -294,15 +505,22 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
             <span className="material-symbols-outlined text-[16px]">arrow_back</span>
             <span>Quay lại Thực đơn DAU Tea</span>
           </button>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold text-espresso">
-            Hoạt động &amp; Theo dõi đơn hàng
-          </h1>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-2xl sm:text-3xl font-bold text-espresso">
+              {isGuestMode ? 'Theo dõi đơn hàng của bạn' : 'Hoạt động & Theo dõi đơn hàng'}
+            </h1>
+            {isGuestMode && (
+              <span className="px-2.5 py-1 rounded-lg bg-[#E8EFE5] text-[#2C4C35] text-xs font-bold">
+                Khách vãng lai
+              </span>
+            )}
+          </div>
           <p className="text-xs sm:text-sm text-on-surface-variant">
             Cập nhật từng bước từ lúc nhân viên nhận đơn, pha chế cho tới khi giao tận tay bạn.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           {activeOrderId && (
             <button
               type="button"
@@ -313,17 +531,36 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
               <span>Làm mới ngay</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigate('account-orders')}
-            className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-xs font-semibold cursor-pointer whitespace-nowrap"
-          >
-            Lịch sử đơn hàng
-          </button>
+          {isGuestMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigate('menu')}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Tiếp tục mua sắm
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('home')}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-xs font-semibold text-espresso cursor-pointer whitespace-nowrap"
+              >
+                Quay lại Trang chủ
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onNavigate('account-orders')}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Lịch sử đơn hàng
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Bộ chọn nhanh các đơn gần đây */}
+      {/* Bộ chọn nhanh các đơn gần đây (chỉ hiển thị cho Member) */}
       {switchableOrders.length > 1 && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
           <span className="text-xs font-semibold text-on-surface-variant whitespace-nowrap mr-1">
@@ -357,25 +594,38 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
         </div>
       )}
 
+      {/* Loading Skeleton khi tải API */}
       {loading && !order ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-pulse">
           <div className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-5">
-            <div className="h-7 w-48 bg-[#EFE9DD] rounded" />
-            {[1, 2, 3, 4, 5].map((i) => (
+            <div className="flex justify-between items-center pb-4 border-b border-[#EFE9DD]">
+              <div className="space-y-2">
+                <div className="h-3 w-24 bg-[#EFE9DD] rounded" />
+                <div className="h-7 w-44 bg-[#E6DEC9] rounded" />
+              </div>
+              <div className="h-8 w-32 bg-[#EFE9DD] rounded-xl" />
+            </div>
+            <div className="h-14 bg-[#FAF7F2] rounded-2xl" />
+            {[1, 2, 3, 4, 5, 6].map((i) => (
               <div key={i} className="flex items-center gap-4">
-                <div className="w-9 h-9 rounded-full bg-[#EFE9DD]" />
-                <div className="h-5 flex-1 bg-[#FAF7F2] rounded" />
+                <div className="w-9 h-9 rounded-full bg-[#EFE9DD] shrink-0" />
+                <div className="flex-1 space-y-1.5">
+                  <div className="h-4 w-48 bg-[#EFE9DD] rounded" />
+                  <div className="h-3 w-64 bg-[#FAF7F2] rounded" />
+                </div>
               </div>
             ))}
           </div>
           <div className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-4">
             <div className="h-6 w-40 bg-[#EFE9DD] rounded" />
-            <div className="h-24 bg-[#FAF7F2] rounded-2xl" />
-            <div className="h-24 bg-[#FAF7F2] rounded-2xl" />
+            <div className="h-32 bg-[#FAF7F2] rounded-2xl" />
+            <div className="h-20 bg-[#FAF7F2] rounded-2xl" />
+            <div className="h-20 bg-[#FAF7F2] rounded-2xl" />
+            <div className="h-16 bg-[#E8EFE5]/60 rounded-2xl" />
           </div>
         </div>
       ) : !order ? (
-        <div className="bg-white border border-[#E4DDD0] rounded-3xl p-12 text-center space-y-4">
+        <div className="bg-white border border-[#E4DDD0] rounded-3xl p-8 sm:p-12 text-center space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-[#FAF7F2] border border-[#E4DDD0] text-[#2C4C35] flex items-center justify-center mx-auto">
             <span className="material-symbols-outlined text-[32px]">receipt_long</span>
           </div>
@@ -383,20 +633,31 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
             {errorMessage || 'Bạn chưa có đơn hàng nào để theo dõi'}
           </h2>
           <p className="text-sm text-on-surface-variant max-w-md mx-auto">
-            Hãy chọn món yêu thích từ thực đơn DAU Tea và đặt đơn để theo dõi tiến trình pha chế, giao hàng từng bước tại đây.
+            {isGuestMode
+              ? 'Vui lòng kiểm tra lại liên kết theo dõi đơn hàng hoặc quay về Thực đơn DAU Tea để đặt món mới.'
+              : 'Hãy chọn món yêu thích từ thực đơn DAU Tea và đặt đơn để theo dõi tiến trình pha chế, giao hàng từng bước tại đây.'}
           </p>
-          <button
-            type="button"
-            onClick={() => onNavigate('menu')}
-            className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-sm font-bold cursor-pointer"
-          >
-            Khám phá Thực đơn ngay
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => onNavigate('menu')}
+              className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-sm font-bold cursor-pointer"
+            >
+              Tiếp tục mua sắm
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('home')}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-sm font-semibold text-espresso cursor-pointer"
+            >
+              Quay lại Trang chủ
+            </button>
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Cột trái: Timeline 7 bước realtime */}
-          <section className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-6">
+          <section className="lg:col-span-7 bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-8 space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EFE9DD]">
               <div>
                 <p className="text-xs text-on-surface-variant">Mã đơn hàng</p>
@@ -412,10 +673,10 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
             </div>
 
             {order.status === 'pending' && pendingDeadlineSeconds !== null && (
-              <div className="rounded-2xl border border-[#F5C57B] bg-[#FFF8EC] px-4 py-3 text-sm text-[#8A5600] flex items-center gap-2">
+              <div className="rounded-2xl border border-[#F5C57B] bg-[#FFF8EC] px-4 py-3 text-xs sm:text-sm text-[#8A5600] flex items-center gap-2">
                 <span className="material-symbols-outlined text-[19px]">timer</span>
                 <span className="font-semibold">
-                  Quán sẽ tự động hủy sau{' '}
+                  Quán sẽ tự động hủy nếu chưa xác nhận sau{' '}
                   <span className="font-mono-num">
                     {String(Math.floor(pendingDeadlineSeconds / 60)).padStart(2, '0')}:
                     {String(pendingDeadlineSeconds % 60).padStart(2, '0')}
@@ -438,110 +699,105 @@ export const OrderActivityPage: React.FC<OrderActivityPageProps> = ({
             )}
 
             {wasCancelledByTimeout && (
-              <div className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-sm text-[#9E2A2B]" role="alert">
-                <p className="font-bold">Rất tiếc, đơn hàng đã bị tự động hủy do quán không thể xử lý kịp thời.</p>
+              <div
+                className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] px-4 py-3 text-sm text-[#9E2A2B]"
+                role="alert"
+              >
+                <p className="font-bold">
+                  Rất tiếc, đơn hàng đã bị tự động hủy do quán không thể xử lý kịp thời.
+                </p>
                 <p className="mt-1">Lý do: {timeoutCancellationMessage}</p>
               </div>
             )}
 
-            <StatusTimeline order={order} />
+            <OrderTimeline order={order} />
           </section>
 
-          {/* Cột phải: Thông tin nhận hàng & Chi tiết món */}
-          <aside className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-6 sm:p-8 space-y-5">
+          {/* Cột phải: Thông tin người nhận + Chi tiết món + Thanh toán + Hủy đơn/Liên hệ */}
+          <aside className="lg:col-span-5 bg-white border border-[#E4DDD0] rounded-3xl p-5 sm:p-8 space-y-5">
             <h3 className="font-display text-lg font-bold text-espresso border-b border-[#EFE9DD] pb-3">
               Chi tiết đơn hàng
             </h3>
 
-            <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-[#EFE9DD] space-y-1.5 text-xs">
-              <p className="font-bold text-espresso text-sm">
-                {order.recipientName} ·{' '}
-                <span className="font-mono-num text-primary">
-                  {order.recipientPhone}
-                </span>
-              </p>
-              <p className="text-on-surface-variant leading-relaxed">
-                Giao tới: {order.deliveryAddress}
-              </p>
-              {order.deliverySpeedNote && (
-                <p className="text-[#9A5B00] font-medium">
-                  {order.deliverySpeedNote}
-                </p>
-              )}
-              {order.staffName && (
-                <p className="text-[#2C4C35] font-semibold">
-                  Nhân viên phụ trách: {order.staffName}
-                </p>
-              )}
-              <p className="font-mono-num text-on-surface-variant">
-                Đặt lúc: {order.date} · {order.paymentMethod}
-              </p>
-            </div>
+            <OrderInfoCard
+              order={order}
+              isGuestView={isGuestMode}
+              trackingShareUrl={trackingShareUrl}
+            />
 
-            <div className="space-y-3">
-              {order.items.map((item, idx) => (
-                <div
-                  key={`${order.id}-item-${idx}`}
-                  className="flex items-center gap-3 pb-3 border-b border-[#F4EEE3] last:border-b-0 last:pb-0"
+            <OrderItemsList
+              order={order}
+              canCancel={order.status === 'pending'}
+              cancelling={cancelling}
+              cancelError={cancelError}
+              onCancelOrder={handleCancelOrder}
+            />
+
+            {isGuestMode && (
+              <div className="pt-2 border-t border-[#EFE9DD] flex flex-col sm:flex-row gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('menu')}
+                  className="flex-1 min-h-[42px] px-4 py-2 rounded-xl bg-[#2C4C35] hover:bg-[#1b2f21] text-[#FAF6EE] text-xs font-bold cursor-pointer"
                 >
-                  <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#FAF7F2] shrink-0">
-                    <SafeImage
-                      src={item.image}
-                      alt={item.name}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-espresso truncate">
-                      {item.name}
-                    </p>
-                    <p className="text-xs text-on-surface-variant">
-                      {item.optionsSummary} ·{' '}
-                      <span className="font-mono-num font-semibold">
-                        ×{item.quantity}
-                      </span>
-                    </p>
-                  </div>
-                  <span className="font-mono-num text-sm font-bold text-espresso shrink-0">
-                    {formatVnd(item.unitPrice * item.quantity)}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="pt-3 border-t border-[#EFE9DD] space-y-2 text-xs">
-              <div className="flex justify-between text-on-surface-variant">
-                <span>Tạm tính</span>
-                <span className="font-mono-num font-medium">
-                  {formatVnd(order.subtotal)}
-                </span>
+                  Tiếp tục mua sắm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('home')}
+                  className="flex-1 min-h-[42px] px-4 py-2 rounded-xl border border-[#DFD7C8] bg-white hover:bg-[#FAF7F2] text-xs font-semibold text-espresso cursor-pointer"
+                >
+                  Quay lại Trang chủ
+                </button>
               </div>
-              <div className="flex justify-between text-on-surface-variant">
-                <span>Phí giao hàng</span>
-                <span className="font-mono-num font-medium">
-                  {order.shippingFee === 0 ? 'Miễn phí' : formatVnd(order.shippingFee)}
-                </span>
-              </div>
-              {order.discount > 0 && (
-                <div className="flex justify-between text-terracotta font-medium">
-                  <span>Giảm giá</span>
-                  <span className="font-mono-num">
-                    -{formatVnd(order.discount)}
-                  </span>
-                </div>
-              )}
-              <div className="pt-2 border-t border-[#EFE9DD] flex justify-between items-baseline text-sm">
-                <span className="font-display font-bold text-base text-espresso">
-                  Tổng thanh toán
-                </span>
-                <span className="font-mono-num font-bold text-lg text-[#2C4C35]">
-                  {formatVnd(order.total)}
-                </span>
-              </div>
-            </div>
+            )}
           </aside>
         </div>
       )}
+
+      {/* Toast thông báo nổi góc màn hình khi trạng thái đơn thay đổi */}
+      <AnimatePresence>
+        {statusToast && (
+          <motion.div
+            key={statusToast.keyId}
+            initial={{ opacity: 0, y: 24, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.96 }}
+            transition={{ duration: 0.25 }}
+            role="status"
+            aria-live="polite"
+            className={`fixed bottom-5 right-4 sm:right-6 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl shadow-zen-lg border p-4 flex items-start gap-3 ${
+              statusToast.isCancelled
+                ? 'bg-[#FFF5F5] border-[#F5B5B0] text-[#8C1D18]'
+                : 'bg-[#1b2f21] border-[#2C4C35] text-[#FAF6EE]'
+            }`}
+          >
+            <span className="text-xl leading-none shrink-0 mt-0.5" aria-hidden="true">
+              {statusToast.emoji}
+            </span>
+            <div className="flex-1 min-w-0 space-y-0.5">
+              <p className="text-xs sm:text-sm font-bold leading-snug">
+                {statusToast.title}
+              </p>
+              <p
+                className={`text-xs leading-relaxed ${
+                  statusToast.isCancelled ? 'text-[#9E2A2B]' : 'text-[#DCE8DD]'
+                }`}
+              >
+                {statusToast.subtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusToast(null)}
+              aria-label="Đóng thông báo"
+              className="opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+            >
+              <span className="material-symbols-outlined text-[18px]">close</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
