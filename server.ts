@@ -2436,11 +2436,13 @@ async function startServer() {
       String(process.env.VNP_URL || '').trim() ||
       'https://sandbox.vnpayment.vn/paymentv2/vpcpay.html';
     const isRealSandbox = Boolean(tmnCode && hashSecret);
+    const isSandboxGateway = !isRealSandbox || vnpUrl.toLowerCase().includes('sandbox');
     return {
       tmnCode,
       hashSecret,
       vnpUrl,
       isRealSandbox,
+      isSandboxGateway,
       effectiveSecret: hashSecret || SESSION_SIGNING_KEY,
     };
   };
@@ -2497,6 +2499,7 @@ async function startServer() {
     const userId = String(req.body?.userId || '').trim();
     const phone = String(req.body?.phone || '').trim();
     const bankCode = String(req.body?.bankCode || '').trim();
+    const inIframe = Boolean(req.body?.inIframe);
 
     if (!rawOrderId) {
       res.status(400).json({ ok: false, error: 'Thiếu mã đơn hàng để tạo thanh toán VNPay.' });
@@ -2550,11 +2553,18 @@ async function startServer() {
 
     const cfg = getVnPayConfig();
     const requestOrigin = resolveRequestOrigin(req);
+    const envReturnUrl = String(process.env.VNP_RETURN_URL || '').trim();
+    const hasStaleNgrokReturn = /ngrok/i.test(envReturnUrl);
     const returnUrl =
-      String(process.env.VNP_RETURN_URL || '').trim() ||
-      `${requestOrigin}/payment/vnpay-return`;
+      envReturnUrl && !hasStaleNgrokReturn
+        ? envReturnUrl
+        : `${requestOrigin}/payment/vnpay-return`;
 
-    if (cfg.isRealSandbox) {
+    const useEmbeddedSandbox =
+      !cfg.isRealSandbox ||
+      (cfg.isSandboxGateway && (inIframe || hasStaleNgrokReturn));
+
+    if (!useEmbeddedSandbox) {
       const forwardedIp = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
       const clientIp = forwardedIp || req.socket.remoteAddress || '127.0.0.1';
       const vnpParams: Record<string, string> = {
@@ -2590,7 +2600,7 @@ async function startServer() {
       return;
     }
 
-    // Chế độ VNPay Sandbox Preview tích hợp sẵn khi chưa cấu hình VNP_TMN_CODE / VNP_HASH_SECRET
+    // Chế độ VNPay Sandbox tích hợp (hoạt động ổn định trong iframe / preview / khi chưa trỏ domain công khai)
     const sig = createSandboxPreviewSig(order.id, txnRef, amountVnd);
     const previewQuery = new URLSearchParams({
       orderId: order.id,
@@ -2614,10 +2624,10 @@ async function startServer() {
 
   app.post('/api/payment/sandbox_complete', (req, res) => {
     const cfg = getVnPayConfig();
-    if (cfg.isRealSandbox) {
+    if (!cfg.isSandboxGateway) {
       res.status(400).json({
         ok: false,
-        error: 'Hệ thống đang dùng VNPay Sandbox chính thức, không hỗ trợ mô phỏng nội bộ.',
+        error: 'Hệ thống đang dùng cổng VNPay Production, không hỗ trợ mô phỏng Sandbox.',
       });
       return;
     }
@@ -2651,7 +2661,7 @@ async function startServer() {
       vnp_OrderInfo: `Thanh toan don hang ${cleanPrefix} tai DAU Tea`,
       vnp_PayDate: payDate,
       vnp_ResponseCode: responseCode,
-      vnp_TmnCode: 'SANDBOX_PREVIEW',
+      vnp_TmnCode: cfg.tmnCode || 'SANDBOX_PREVIEW',
       vnp_TransactionNo: transactionNo,
       vnp_TransactionStatus: responseCode,
       vnp_TxnRef: txnRef,
@@ -2721,7 +2731,7 @@ async function startServer() {
     }
 
     const currentOrder = store.orders[orderIdx];
-    const expectedVnpAmount = Math.round(Number(currentOrder.total) || 0) * 100;
+    const expectedVnpAmount = Math.max(1000, Math.round(Number(currentOrder.total) || 0)) * 100;
     if (!Number.isFinite(vnpAmount) || vnpAmount !== expectedVnpAmount) {
       if (isIpn) {
         res.json({ RspCode: '04', Message: 'Invalid amount' });
@@ -2864,6 +2874,14 @@ async function startServer() {
   };
 
   app.get('/api/payment/vnpay_return', (req, res) => {
+    const acceptHeader = String(req.headers.accept || '');
+    const isBrowserNavigation =
+      acceptHeader.includes('text/html') && !acceptHeader.includes('application/json');
+    if (isBrowserNavigation) {
+      const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+      res.redirect(`/payment/vnpay-return${qs}`);
+      return;
+    }
     handleVnpayCallback(req, res, false);
   });
 

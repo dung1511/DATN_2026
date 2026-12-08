@@ -53,7 +53,9 @@ export const VnPayResultPage: React.FC<VnPayResultPageProps> = ({
       return;
     }
 
-    fetch(`/api/payment/vnpay_return${search}`)
+    fetch(`/api/payment/vnpay_return${search}`, {
+      headers: { Accept: 'application/json' },
+    })
       .then(async (res) => {
         const data = (await res.json().catch(() => ({}))) as VnPayVerifyResponse;
         if (cancelled) return;
@@ -104,6 +106,7 @@ export const VnPayResultPage: React.FC<VnPayResultPageProps> = ({
           token: result.trackingToken || undefined,
           userId: user?.isSignedIn ? user.id : undefined,
           phone: user?.isSignedIn ? user.phone : result.order.recipientPhone,
+          inIframe: typeof window !== 'undefined' && window.self !== window.top,
         }),
       });
       const data = await res.json().catch(() => ({}));

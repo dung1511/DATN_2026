@@ -218,6 +218,9 @@ export default function App() {
   const [trackingToken, setTrackingToken] = useState<string | null>(
     initialMenuNav.trackingToken
   );
+  const [urlKey, setUrlKey] = useState<string>(() =>
+    typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/'
+  );
   const [staffToken, setStaffToken] = useState<string | null>(() => {
     try {
       return sessionStorage.getItem('dau_staff_session_token');
@@ -699,6 +702,7 @@ export default function App() {
     const handlePopState = () => {
       const parsed = getInitialMenuRouteFromUrl();
       setCustomizingProduct(null);
+      setUrlKey(`${window.location.pathname}${window.location.search}`);
       setRoute(parsed.route);
       setMenuCategory(parsed.category);
       if (parsed.productId) {
@@ -818,6 +822,7 @@ export default function App() {
     try {
       window.history.pushState(null, '', nextUrl);
       const parsed = getInitialMenuRouteFromUrl();
+      setUrlKey(`${window.location.pathname}${window.location.search}`);
       setRoute(parsed.route);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
@@ -1408,6 +1413,7 @@ export default function App() {
       earnedPoints: number;
       deliverySpeedNote?: string;
       pointsUsed?: number;
+      deferCartClear?: boolean;
     }): Promise<CheckoutActionResult> => {
       if (cart.length === 0) {
         return { ok: false, error: 'Giỏ hàng đang trống.' };
@@ -1420,8 +1426,8 @@ export default function App() {
         };
       }
 
-      const orderNumber = Math.floor(1025 + allStoreOrders.length + orders.length);
-      const newOrderId = `#DAU${orderNumber}`;
+      const uniqueSuffix = `${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+      const newOrderId = `#DAU${uniqueSuffix}`;
       const nowIso = new Date().toISOString();
 
       const newOrder: Order = {
@@ -1464,7 +1470,7 @@ export default function App() {
         recipientName: payload.address.recipientName,
         recipientPhone: payload.address.phone,
         recipientEmail: payload.recipientEmail?.trim() || null,
-        deliveryAddress: `${payload.address.street}, ${payload.address.wardDistrictCity}`,
+        deliveryAddress: `${payload.address.street}${payload.address.wardDistrictCity ? `, ${payload.address.wardDistrictCity}` : ''}`,
         deliverySpeedNote:
           payload.deliverySpeedNote || 'Dự kiến giao trong 25–35 phút (Đóng gói Xanh)',
       };
@@ -1479,9 +1485,12 @@ export default function App() {
         return { ok: false, error: submitResult.error };
       }
 
+      setAddresses((prev) => (prev.length > 0 ? prev : [payload.address]));
       setOrders((prev) => [newOrder, ...prev]);
       setActivityOrderId(newOrderId);
-      setCart([]);
+      if (!payload.deferCartClear) {
+        setCart([]);
+      }
       setGuestReceipt(null);
       setUser((prev) => ({
         ...prev,
@@ -1489,16 +1498,18 @@ export default function App() {
         tasteMatchPercent: Math.min(99, prev.tasteMatchPercent + 2),
       }));
 
-      setSnackbarMessage(
-        submitResult.accountWarning
-          ? `Đặt đơn ${newOrderId} thành công! ${submitResult.accountWarning}`
-          : `Đặt đơn ${newOrderId} thành công! +${payload.earnedPoints} điểm DAU Points.`
-      );
-      setPostPurchaseToast({
-        visible: true,
-        orderId: newOrderId,
-        keyId: Date.now(),
-      });
+      if (!payload.deferCartClear) {
+        setSnackbarMessage(
+          submitResult.accountWarning
+            ? `Đặt đơn ${newOrderId} thành công! ${submitResult.accountWarning}`
+            : `Đặt đơn ${newOrderId} thành công! +${payload.earnedPoints} điểm DAU Points.`
+        );
+        setPostPurchaseToast({
+          visible: true,
+          orderId: newOrderId,
+          keyId: Date.now(),
+        });
+      }
       return {
         ok: true,
         orderId: newOrderId,
@@ -1506,7 +1517,7 @@ export default function App() {
         accountWarning: submitResult.accountWarning ?? null,
       };
     },
-    [allStoreOrders.length, cart, isAccountSuspended, orders.length, recordOrderForAdmin, user.id]
+    [cart, isAccountSuspended, recordOrderForAdmin, user.id]
   );
 
   const handleCheckoutGuestCreateMember = useCallback(
@@ -1523,6 +1534,7 @@ export default function App() {
       total: number;
       earnedPoints: number;
       deliverySpeedNote?: string;
+      deferCartClear?: boolean;
     }): Promise<CheckoutActionResult> => {
       if (cart.length === 0) {
         return { ok: false, error: 'Giỏ hàng đang trống.' };
@@ -1531,8 +1543,8 @@ export default function App() {
       const isDemoReturningPhone = payload.guestPhone === '0908123456';
       const createdUserId = isDemoReturningPhone ? 'cus-01' : `usr-${Date.now()}`;
       const baseOrders = isDemoReturningPhone ? orders : [];
-      const orderNumber = Math.floor(1025 + allStoreOrders.length + baseOrders.length);
-      const newOrderId = `#DAU${orderNumber}`;
+      const uniqueSuffix = `${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+      const newOrderId = `#DAU${uniqueSuffix}`;
       const nowIso = new Date().toISOString();
 
       const newAddress: Address = {
@@ -1601,7 +1613,9 @@ export default function App() {
       setOrders([newOrder, ...baseOrders]);
       setActivityOrderId(newOrderId);
       mergeGuestSession(createdUserId);
-      setCart([]);
+      if (!payload.deferCartClear) {
+        setCart([]);
+      }
       setGuestReceipt(null);
       setUser((prev) => ({
         ...prev,
@@ -1616,14 +1630,16 @@ export default function App() {
         tasteMatchPercent: isDemoReturningPhone ? Math.min(99, prev.tasteMatchPercent + 2) : 88,
       }));
 
-      setSnackbarMessage(
-        `Đã tạo tài khoản ${payload.guestName} & hoàn tất đơn ${newOrderId}! Tích lũy ngay +${payload.earnedPoints} điểm.`
-      );
-      setPostPurchaseToast({
-        visible: true,
-        orderId: newOrderId,
-        keyId: Date.now(),
-      });
+      if (!payload.deferCartClear) {
+        setSnackbarMessage(
+          `Đã tạo tài khoản ${payload.guestName} & hoàn tất đơn ${newOrderId}! Tích lũy ngay +${payload.earnedPoints} điểm.`
+        );
+        setPostPurchaseToast({
+          visible: true,
+          orderId: newOrderId,
+          keyId: Date.now(),
+        });
+      }
       return {
         ok: true,
         orderId: newOrderId,
@@ -1631,7 +1647,7 @@ export default function App() {
         accountWarning: submitResult.accountWarning ?? null,
       };
     },
-    [allStoreOrders.length, cart, mergeGuestSession, orders, recordOrderForAdmin]
+    [cart, mergeGuestSession, orders, recordOrderForAdmin]
   );
 
   const handleCheckoutGuestOnly = useCallback(
@@ -1648,11 +1664,13 @@ export default function App() {
       total: number;
       itemCount: number;
       deliverySpeedNote?: string;
+      deferCartClear?: boolean;
     }): Promise<CheckoutActionResult> => {
       if (cart.length === 0) {
         return { ok: false, error: 'Giỏ hàng đang trống.' };
       }
-      const guestOrderCode = `#GUEST${Math.floor(1000 + Math.random() * 8999)}`;
+      const uniqueSuffix = `${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+      const guestOrderCode = `#GUEST${uniqueSuffix}`;
       const nowIso = new Date().toISOString();
       const normalizedEmail = payload.guestEmail?.trim() || null;
       const guestOrder: Order = {
@@ -1720,7 +1738,9 @@ export default function App() {
           // ignore storage errors
         }
       }
-      setCart([]);
+      if (!payload.deferCartClear) {
+        setCart([]);
+      }
       setGuestReceipt({
         orderCode: guestOrderCode,
         recipientName: payload.guestName,
@@ -1731,11 +1751,13 @@ export default function App() {
         total: payload.total,
         itemCount: payload.itemCount,
       });
-      setSnackbarMessage(
-        normalizedEmail
-          ? `Đặt đơn ${guestOrderCode} thành công! Hóa đơn VNPay đã gửi tới ${normalizedEmail}.`
-          : `Đơn ${guestOrderCode} đã gửi đến quán. Đang mở trang theo dõi đơn hàng!`
-      );
+      if (!payload.deferCartClear) {
+        setSnackbarMessage(
+          normalizedEmail
+            ? `Đặt đơn ${guestOrderCode} thành công! Hóa đơn VNPay đã gửi tới ${normalizedEmail}.`
+            : `Đơn ${guestOrderCode} đã gửi đến quán. Đang mở trang theo dõi đơn hàng!`
+        );
+      }
       return {
         ok: true,
         orderId: guestOrderCode,
@@ -2504,6 +2526,7 @@ export default function App() {
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveCartItem}
             onClearCart={handleClearCart}
+            onSilentClearCart={() => setCart([])}
             onQuickAdd={handleQuickAdd}
             onSelectProduct={handleSelectProduct}
             onNavigate={navigate}
@@ -2518,6 +2541,7 @@ export default function App() {
 
         {route === 'vnpay-sandbox' && (
           <VnPaySandboxPage
+            key={urlKey}
             onNavigateReturn={handleNavigateUrl}
             onNavigate={navigate}
           />
@@ -2525,6 +2549,7 @@ export default function App() {
 
         {route === 'vnpay-return' && (
           <VnPayResultPage
+            key={urlKey}
             user={user}
             onSyncOrder={handleSyncOrderLocally}
             onOpenActivity={handleNavigateActivity}

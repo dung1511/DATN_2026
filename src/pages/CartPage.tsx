@@ -54,6 +54,7 @@ interface CartPageProps {
   onUpdateQty: (cartKey: string, delta: number) => void;
   onRemoveItem: (cartKey: string) => void;
   onClearCart: () => void;
+  onSilentClearCart?: () => void;
   onQuickAdd: (product: Product) => void;
   onSelectProduct: (productId: string) => void;
   onNavigate: (route: ScreenRoute) => void;
@@ -72,6 +73,7 @@ interface CartPageProps {
     earnedPoints: number;
     deliverySpeedNote?: string;
     pointsUsed?: number;
+    deferCartClear?: boolean;
   }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
   onCheckoutGuestCreateMember: (payload: {
     guestName: string;
@@ -86,6 +88,7 @@ interface CartPageProps {
     total: number;
     earnedPoints: number;
     deliverySpeedNote?: string;
+    deferCartClear?: boolean;
   }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
   onCheckoutGuestOnly: (payload: {
     guestName: string;
@@ -100,6 +103,7 @@ interface CartPageProps {
     total: number;
     itemCount: number;
     deliverySpeedNote?: string;
+    deferCartClear?: boolean;
   }) => Promise<CheckoutActionResult> | CheckoutActionResult | string | void;
 }
 
@@ -148,6 +152,7 @@ export const CartPage: React.FC<CartPageProps> = ({
   onUpdateQty,
   onRemoveItem,
   onClearCart,
+  onSilentClearCart,
   onQuickAdd,
   onSelectProduct,
   onNavigate,
@@ -226,6 +231,17 @@ export const CartPage: React.FC<CartPageProps> = ({
       setInvoiceEmail(user.email);
     }
   }, [invoiceEmail, user.email, user.isSignedIn]);
+
+  useEffect(() => {
+    if (user.isSignedIn && addresses.length === 0) {
+      if (!guestName && user.name && user.name !== 'Khách vãng lai') {
+        setGuestName(user.name);
+      }
+      if (!guestPhone && user.phone) {
+        setGuestPhone(user.phone);
+      }
+    }
+  }, [addresses.length, guestName, guestPhone, user.isSignedIn, user.name, user.phone]);
 
   useEffect(() => {
     if (!simulatedAlertOpen || !createdOrderId) return;
@@ -427,7 +443,9 @@ export const CartPage: React.FC<CartPageProps> = ({
           block: 'center',
         });
       } else if (nextErr.email) {
-        document.getElementById('vnpay-email-input')?.focus();
+        const emailEl = document.getElementById('vnpay-email-input');
+        emailEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        emailEl?.focus();
       }
       return;
     }
@@ -436,6 +454,7 @@ export const CartPage: React.FC<CartPageProps> = ({
     setIsSubmittingOrder(true);
     const normalizedPhone = guestPhone.replace(/[\s.-]/g, '');
     const trimmedEmail = paymentMethod === 'VNPay' ? invoiceEmail.trim() : undefined;
+    const isVnPay = paymentMethod === 'VNPay';
 
     try {
       const res = guestCreateMemberOptIn
@@ -452,6 +471,7 @@ export const CartPage: React.FC<CartPageProps> = ({
             total,
             earnedPoints,
             deliverySpeedNote: composedDeliveryNote,
+            deferCartClear: isVnPay,
           })
         : await onCheckoutGuestOnly({
             guestName: guestName.trim(),
@@ -466,6 +486,7 @@ export const CartPage: React.FC<CartPageProps> = ({
             total,
             itemCount: totalItemCount,
             deliverySpeedNote: composedDeliveryNote,
+            deferCartClear: isVnPay,
           });
       await applyCheckoutResult(res, normalizedPhone);
     } finally {
@@ -491,6 +512,12 @@ export const CartPage: React.FC<CartPageProps> = ({
         res.error ||
           'Không thể tạo đơn hàng. Vui lòng kiểm tra lại thông tin và thử lại.'
       );
+      window.setTimeout(() => {
+        document.getElementById('checkout-error-banner')?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      }, 40);
       return;
     }
     if (res.orderId) setCreatedOrderId(res.orderId);
@@ -506,6 +533,7 @@ export const CartPage: React.FC<CartPageProps> = ({
             token: res.trackingToken || undefined,
             userId: user.isSignedIn ? user.id : undefined,
             phone: phoneOverride || (user.isSignedIn ? user.phone : guestPhone.replace(/[\s.-]/g, '')),
+            inIframe: typeof window !== 'undefined' && window.self !== window.top,
           }),
         });
         const payData = await payRes.json().catch(() => ({}));
@@ -513,8 +541,15 @@ export const CartPage: React.FC<CartPageProps> = ({
           setCheckoutError(
             payData?.error || 'Không thể khởi tạo cổng thanh toán VNPay. Vui lòng thử lại.'
           );
+          window.setTimeout(() => {
+            document.getElementById('checkout-error-banner')?.scrollIntoView({
+              behavior: 'smooth',
+              block: 'center',
+            });
+          }, 40);
           return;
         }
+        onSilentClearCart?.();
         const targetUrl = String(payData.paymentUrl);
         if (targetUrl.startsWith('/') && onNavigateUrl) {
           onNavigateUrl(targetUrl);
@@ -524,6 +559,12 @@ export const CartPage: React.FC<CartPageProps> = ({
         return;
       } catch {
         setCheckoutError('Không thể kết nối máy chủ thanh toán VNPay. Vui lòng thử lại.');
+        window.setTimeout(() => {
+          document.getElementById('checkout-error-banner')?.scrollIntoView({
+            behavior: 'smooth',
+            block: 'center',
+          });
+        }, 40);
         return;
       }
     }
@@ -537,7 +578,7 @@ export const CartPage: React.FC<CartPageProps> = ({
     : undefined;
 
   return (
-    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 relative">
+    <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-24 md:py-10 space-y-8 relative">
       {isAccountSuspended && (
         <div
           role="alert"
@@ -1034,27 +1075,27 @@ export const CartPage: React.FC<CartPageProps> = ({
                 )}
               </div>
 
-              {!user.isSignedIn && (
+              {(!user.isSignedIn || addresses.length === 0) && (
                 <p className="text-xs text-on-surface-variant bg-[#FBF9F5] border border-outline-variant/40 rounded-xl px-3.5 py-2.5">
-                  Đặt hàng nhanh không cần đăng nhập — vui lòng điền đầy đủ thông tin nhận hàng bên dưới.
+                  {user.isSignedIn
+                    ? 'Tài khoản của bạn chưa có địa chỉ đã lưu — vui lòng nhập thông tin nhận hàng bên dưới để hoàn tất đơn.'
+                    : 'Đặt hàng nhanh không cần đăng nhập — vui lòng điền đầy đủ thông tin nhận hàng bên dưới.'}
                 </p>
               )}
 
-              {user.isSignedIn ? (
+              {user.isSignedIn && addresses.length > 0 ? (
                 <div className="space-y-3">
-                  {addresses.length > 0 && (
-                    <select
-                      value={selectedAddress?.id || ''}
-                      onChange={(e) => setSelectedAddressId(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-2xl bg-zen-beige border border-outline-variant/50 text-sm font-semibold text-espresso focus:outline-none focus:border-[#00b14f] cursor-pointer"
-                    >
-                      {addresses.map((addr) => (
-                        <option key={addr.id} value={addr.id}>
-                          {addr.label} — {addr.street}, {addr.wardDistrictCity}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  <select
+                    value={selectedAddress?.id || ''}
+                    onChange={(e) => setSelectedAddressId(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-2xl bg-zen-beige border border-outline-variant/50 text-sm font-semibold text-espresso focus:outline-none focus:border-[#00b14f] cursor-pointer"
+                  >
+                    {addresses.map((addr) => (
+                      <option key={addr.id} value={addr.id}>
+                        {addr.label} — {addr.street}, {addr.wardDistrictCity}
+                      </option>
+                    ))}
+                  </select>
 
                   {selectedAddress && (
                     <div className="px-4 py-3 rounded-2xl bg-[#FBF9F5] border border-outline-variant/35 text-xs sm:text-sm space-y-0.5">
@@ -1711,8 +1752,9 @@ export const CartPage: React.FC<CartPageProps> = ({
 
               {checkoutError && (
                 <div
+                  id="checkout-error-banner"
                   role="alert"
-                  className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] p-3.5 text-xs text-[#912018] flex items-start gap-2.5 leading-relaxed font-medium"
+                  className="rounded-2xl border border-[#F5B5B0] bg-[#FDECEC] p-3.5 text-xs text-[#912018] flex items-start gap-2.5 leading-relaxed font-medium scroll-mt-24"
                 >
                   <span className="material-symbols-outlined text-[18px] text-[#C93B32] shrink-0 mt-0.5">
                     block
@@ -1746,23 +1788,85 @@ export const CartPage: React.FC<CartPageProps> = ({
                   type="button"
                   disabled={isSubmittingOrder}
                   onClick={async () => {
-                    if (!selectedAddress || isSubmittingOrder) return;
+                    if (isSubmittingOrder) return;
                     setCheckoutError(null);
+
+                    let resolvedAddress: Address | undefined = selectedAddress;
+                    if (!resolvedAddress) {
+                      const nextErr: {
+                        name?: string;
+                        phone?: string;
+                        address?: string;
+                        email?: string;
+                      } = {};
+                      if (guestName.trim().length < 2) {
+                        nextErr.name = 'Vui lòng nhập họ và tên người nhận.';
+                      }
+                      if (!isValidVnPhone(guestPhone)) {
+                        nextErr.phone = 'Số điện thoại phải gồm đúng 10 chữ số (VD: 0908123456).';
+                      }
+                      if (guestAddress.trim().length < 6) {
+                        nextErr.address = 'Vui lòng nhập địa chỉ giao hàng chi tiết.';
+                      }
+                      if (paymentMethod === 'VNPay' && !isValidEmail(invoiceEmail)) {
+                        nextErr.email = 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.';
+                      }
+                      if (Object.keys(nextErr).length > 0) {
+                        setGuestErrors(nextErr);
+                        setCheckoutError(
+                          nextErr.name ||
+                            nextErr.phone ||
+                            nextErr.address ||
+                            nextErr.email ||
+                            'Vui lòng điền đầy đủ thông tin nhận hàng.'
+                        );
+                        if (nextErr.name || nextErr.phone || nextErr.address) {
+                          document.getElementById('guest-delivery-section')?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'center',
+                          });
+                        } else if (nextErr.email) {
+                          const emailEl = document.getElementById('vnpay-email-input');
+                          emailEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          emailEl?.focus();
+                        }
+                        return;
+                      }
+                      resolvedAddress = {
+                        id: `addr-${Date.now()}`,
+                        label: 'Địa chỉ giao hàng',
+                        icon: 'home',
+                        recipientName: guestName.trim(),
+                        phone: guestPhone.replace(/[\s.-]/g, ''),
+                        street: guestAddress.trim(),
+                        wardDistrictCity: '',
+                        isDefault: true,
+                      };
+                    } else if (!isValidVnPhone(resolvedAddress.phone)) {
+                      setCheckoutError(
+                        'Số điện thoại ở địa chỉ đã chọn chưa đủ 10 số. Vui lòng cập nhật trong Sổ địa chỉ.'
+                      );
+                      return;
+                    }
+
                     if (paymentMethod === 'VNPay' && !isValidEmail(invoiceEmail)) {
                       const msg = 'Vui lòng nhập Email hợp lệ để nhận hóa đơn VNPay.';
                       setGuestErrors((prev) => ({ ...prev, email: msg }));
                       setCheckoutError(msg);
-                      document.getElementById('vnpay-email-input')?.focus();
+                      const emailEl = document.getElementById('vnpay-email-input');
+                      emailEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                      emailEl?.focus();
                       return;
                     }
+
                     setGuestErrors({});
                     setIsSubmittingOrder(true);
+                    const isVnPay = paymentMethod === 'VNPay';
                     try {
                       const res = await onCheckoutMember({
-                        address: selectedAddress,
+                        address: resolvedAddress,
                         paymentMethod,
-                        recipientEmail:
-                          paymentMethod === 'VNPay' ? invoiceEmail.trim() : undefined,
+                        recipientEmail: isVnPay ? invoiceEmail.trim() : undefined,
                         voucherCode: appliedVoucher || '',
                         discount: totalDiscount,
                         shippingFee,
@@ -1771,8 +1875,12 @@ export const CartPage: React.FC<CartPageProps> = ({
                         earnedPoints,
                         deliverySpeedNote: composedDeliveryNote,
                         pointsUsed,
+                        deferCartClear: isVnPay,
                       });
-                      await applyCheckoutResult(res, selectedAddress.phone);
+                      await applyCheckoutResult(
+                        res,
+                        resolvedAddress.phone.replace(/[\s.-]/g, '')
+                      );
                     } finally {
                       setIsSubmittingOrder(false);
                     }
